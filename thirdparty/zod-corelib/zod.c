@@ -3143,7 +3143,6 @@ void zod_thread_sleep_ms(unsigned int ms) { Sleep(ms); }
 #include <unistd.h>
 
 #define MS_PER_SEC 1000u
-#define NS_PER_MS  1000000L
 
 enum {
     STATE_EMPTY = 0,
@@ -3305,7 +3304,7 @@ void zod_thread_sleep_ms(unsigned int ms) {
     struct timespec rem;
 
     req.tv_sec  = (time_t)(ms / MS_PER_SEC);
-    req.tv_nsec = (long)(ms % MS_PER_SEC) * NS_PER_MS;
+    req.tv_nsec = (long)((ms % MS_PER_SEC) * ZOD_NS_PER_MS);
 
     while (nanosleep(&req, &rem) != 0) {
         req = rem;
@@ -7266,7 +7265,6 @@ bool sys_mem_internal_policy_info(unsigned int id, zod_policy_kind *kind,
 #endif
 
 #define NS_PER_US          1000ULL
-#define NS_PER_MS          1000000ULL
 #define US_PER_SEC         1000000ULL
 #define WAIT_FOREVER       (~0ULL)
 #define KEEPALIVE_PROBE_MS 1000UL
@@ -7402,7 +7400,7 @@ static int apply_keepalive(SOCKET handle, unsigned long long idle_ns) {
         return 0;
     }
 
-    idle_ms                    = (idle_ns + NS_PER_MS - 1) / NS_PER_MS;
+    idle_ms                    = (idle_ns + ZOD_NS_PER_MS - 1) / ZOD_NS_PER_MS;
 
     settings.onoff             = 1;
     settings.keepalivetime     = idle_ms > ULONG_MAX ? ULONG_MAX : (ULONG)idle_ms;
@@ -7905,7 +7903,6 @@ void zod_net_close(zod_net_socket *handle) {
     #define MSG_NOSIGNAL 0
 #endif
 
-#define NS_PER_MS        1000000ULL
 #define NS_PER_SEC       1000000000ULL
 #define WAIT_FOREVER     (~0ULL)
 #define FD_NONE_PLUS_ONE 0
@@ -7948,7 +7945,7 @@ static int ns_to_poll_ms(unsigned long long timeout_ns) {
         return -1;
     }
 
-    ms = (timeout_ns + NS_PER_MS - 1) / NS_PER_MS;
+    ms = (timeout_ns + ZOD_NS_PER_MS - 1) / ZOD_NS_PER_MS;
     return ms > (unsigned long long)INT_MAX ? INT_MAX : (int)ms;
 }
 
