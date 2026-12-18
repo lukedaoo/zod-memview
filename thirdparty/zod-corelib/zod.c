@@ -201,6 +201,26 @@ static zod_memlog_result encode_text(const zod_memlog_text *text, size_t id_size
     return ZOD_MEMLOG_OK;
 }
 
+static zod_memlog_result encode_policy(const zod_memlog_policy_text *policy, void *out, size_t cap,
+                                       size_t *out_len) {
+    zod_bytes_writer writer = zod_bytes_writer_of(out, cap);
+
+    if (policy->length > ZOD_MEMLOG_MAX_TEXT || (!policy->text && policy->length)) {
+        return ZOD_MEMLOG_ERR_ARG;
+    }
+    if (cap < ZOD_MEMLOG_POLICY_HEAD_SIZE + policy->length) {
+        return ZOD_MEMLOG_ERR_SPACE;
+    }
+
+    zod_bytes_put_u32(&writer, policy->id);
+    zod_bytes_put_u8(&writer, policy->kind);
+    zod_bytes_put_bytes(&writer, policy->text, policy->length);
+
+    *out_len = writer.len;
+
+    return ZOD_MEMLOG_OK;
+}
+
 static zod_memlog_result encode_drop(const zod_memlog_drop *drop, void *out, size_t cap,
                                      size_t *out_len) {
     zod_bytes_writer writer = zod_bytes_writer_of(out, cap);
@@ -255,8 +275,8 @@ zod_memlog_result zod_memlog_encode_message(zod_memlog_type type, const zod_meml
         case ZOD_MEMLOG_HELLO:
             result = encode_hello(&msg->hello, out, cap, &encoded_len);
             break;
-        case ZOD_MEMLOG_STRING:
-            result = encode_text(&msg->text, ZOD_MEMLOG_STRING_ID_SIZE, out, cap, &encoded_len);
+        case ZOD_MEMLOG_FILE_NAME:
+            result = encode_text(&msg->text, ZOD_MEMLOG_FILE_NAME_ID_SIZE, out, cap, &encoded_len);
             break;
         case ZOD_MEMLOG_TAG:
             result = encode_text(&msg->text, ZOD_MEMLOG_TAG_ID_SIZE, out, cap, &encoded_len);
@@ -269,6 +289,9 @@ zod_memlog_result zod_memlog_encode_message(zod_memlog_type type, const zod_meml
             break;
         case ZOD_MEMLOG_EVENT_PACKED:
             result = zod_memlog_packed_encode(&msg->wbatch, out, cap, &encoded_len);
+            break;
+        case ZOD_MEMLOG_POLICY:
+            result = encode_policy(&msg->policy, out, cap, &encoded_len);
             break;
         case ZOD_MEMLOG_DROP:
             result = encode_drop(&msg->drop, out, cap, &encoded_len);
@@ -323,6 +346,25 @@ static zod_memlog_result decode_text(const unsigned char *body, size_t len, size
     t.length  = len - id_size;
 
     msg->text = t;
+
+    return ZOD_MEMLOG_OK;
+}
+
+static zod_memlog_result decode_policy(const unsigned char *body, size_t len, zod_memlog_msg *msg) {
+    zod_bytes_reader       reader = zod_bytes_reader_of(body, len);
+    zod_memlog_policy_text p;
+
+    if (len < ZOD_MEMLOG_POLICY_HEAD_SIZE ||
+        len - ZOD_MEMLOG_POLICY_HEAD_SIZE > ZOD_MEMLOG_MAX_TEXT) {
+        return ZOD_MEMLOG_ERR_FORMAT;
+    }
+
+    p.id        = (_4byte)zod_bytes_get_u32(&reader);
+    p.kind      = (_1byte)zod_bytes_get_u8(&reader);
+    p.text      = (const char *)body + ZOD_MEMLOG_POLICY_HEAD_SIZE;
+    p.length    = len - ZOD_MEMLOG_POLICY_HEAD_SIZE;
+
+    msg->policy = p;
 
     return ZOD_MEMLOG_OK;
 }
@@ -410,8 +452,8 @@ zod_memlog_result zod_memlog_decode_message(zod_memlog_type type, const void *bo
     switch (type) {
         case ZOD_MEMLOG_HELLO:
             return decode_hello(bytes, len, msg);
-        case ZOD_MEMLOG_STRING:
-            return decode_text(bytes, len, ZOD_MEMLOG_STRING_ID_SIZE, msg);
+        case ZOD_MEMLOG_FILE_NAME:
+            return decode_text(bytes, len, ZOD_MEMLOG_FILE_NAME_ID_SIZE, msg);
         case ZOD_MEMLOG_TAG:
             return decode_text(bytes, len, ZOD_MEMLOG_TAG_ID_SIZE, msg);
         case ZOD_MEMLOG_THREAD:
@@ -420,6 +462,8 @@ zod_memlog_result zod_memlog_decode_message(zod_memlog_type type, const void *bo
             return decode_events(bytes, len, msg);
         case ZOD_MEMLOG_EVENT_PACKED:
             return decode_packed(bytes, len, msg);
+        case ZOD_MEMLOG_POLICY:
+            return decode_policy(bytes, len, msg);
         case ZOD_MEMLOG_DROP:
             return decode_drop(bytes, len, msg);
         default:
@@ -814,7 +858,8 @@ static zod_memlog_result reader_fail(zod_memlog_reader *reader, zod_memlog_resul
 }
 
 static bool is_known(unsigned type) {
-    return (type >= ZOD_MEMLOG_HELLO && type <= ZOD_MEMLOG_DROP) || type == ZOD_MEMLOG_EVENT_PACKED;
+    return (type >= ZOD_MEMLOG_HELLO && type <= ZOD_MEMLOG_DROP) ||
+           type == ZOD_MEMLOG_EVENT_PACKED || type == ZOD_MEMLOG_POLICY;
 }
 
 static void drop_last_message(zod_memlog_reader *reader) {
@@ -969,7 +1014,7 @@ zod_memlog_result zod_memlog_next(zod_memlog_reader *reader, zod_memlog_type *ty
 
 #define ONE_EVENT (ZOD_MEMLOG_COUNT_SIZE + ZOD_MEMLOG_EVENT_SIZE)
 #define BODY_MAX \
-    (ZOD_MEMLOG_COUNT_SIZE + ZOD_MEMLOG_MAX_TEXT)
+    (ZOD_MEMLOG_POLICY_HEAD_SIZE + ZOD_MEMLOG_MAX_TEXT)
 #define RECORD_MAX (ZOD_MEMLOG_HEADER_SIZE + BODY_MAX)
 
 static zod_memlog_result fail(zod_memlog_writer *writer, zod_memlog_result result) {
@@ -1218,8 +1263,8 @@ zod_memlog_result zod_memlog_write_hello(zod_memlog_writer *writer, u64 ticks_ba
     return send_control(writer, ZOD_MEMLOG_HELLO, &msg);
 }
 
-zod_memlog_result zod_memlog_write_string(zod_memlog_writer *writer, u32 id, const char *text) {
-    return send_text(writer, ZOD_MEMLOG_STRING, id, text);
+zod_memlog_result zod_memlog_write_file_name(zod_memlog_writer *writer, u32 id, const char *text) {
+    return send_text(writer, ZOD_MEMLOG_FILE_NAME, id, text);
 }
 
 zod_memlog_result zod_memlog_write_tag(zod_memlog_writer *writer, u8 id, const char *text) {
@@ -1228,6 +1273,22 @@ zod_memlog_result zod_memlog_write_tag(zod_memlog_writer *writer, u8 id, const c
 
 zod_memlog_result zod_memlog_write_thread(zod_memlog_writer *writer, u32 index, const char *text) {
     return send_text(writer, ZOD_MEMLOG_THREAD, index, text);
+}
+
+zod_memlog_result zod_memlog_write_policy(zod_memlog_writer *writer, u32 id, u8 kind,
+                                          const char *text) {
+    zod_memlog_msg message;
+
+    if (!text) {
+        return ZOD_MEMLOG_ERR_ARG;
+    }
+
+    message.policy.id     = id;
+    message.policy.kind   = kind;
+    message.policy.text   = text;
+    message.policy.length = text_length(text);
+
+    return send_control(writer, ZOD_MEMLOG_POLICY, &message);
 }
 
 zod_memlog_result zod_memlog_write_drop(zod_memlog_writer *writer, u32 thread, u64 count,
@@ -2084,7 +2145,7 @@ static void on_alloc(const zod_mem_policy *policy, void *ptr, unsigned int size,
     }
 
     e.op     = ZOD_MEM_EVENT_ALLOC;
-    e.policy = zod_mem_event_token(policy);
+    e.policy = policy->id;
     e.ptr    = zod_mem_event_token(ptr);
     e.size   = size;
     e.align  = (_2byte)align;
@@ -2108,7 +2169,7 @@ static void on_realloc(const zod_mem_policy *policy, void *old_ptr, void *new_pt
     }
 
     e.op       = ZOD_MEM_EVENT_REALLOC;
-    e.policy   = zod_mem_event_token(policy);
+    e.policy   = policy->id;
     e.ptr      = zod_mem_event_token(new_ptr);
     e.old_ptr  = zod_mem_event_token(old_ptr);
     e.size     = new_size;
@@ -2128,7 +2189,7 @@ static void on_free(const zod_mem_policy *policy, void *ptr, unsigned int size, 
     }
 
     e.op     = ZOD_MEM_EVENT_FREE;
-    e.policy = zod_mem_event_token(policy);
+    e.policy = policy->id;
     e.ptr    = zod_mem_event_token(ptr);
     e.size   = size;
     site_set(&e, file, line);
@@ -2141,7 +2202,7 @@ static void on_refuse(const zod_mem_policy *policy, zod_mem_refuse_reason reason
     zod_mem_event e = { 0 };
 
     e.op            = ZOD_MEM_EVENT_REFUSE;
-    e.policy        = zod_mem_event_token(policy);
+    e.policy        = policy->id;
     e.size          = size;
     e.reason        = (_1byte)reason;
     site_set(&e, file, line);
@@ -2153,7 +2214,7 @@ static void on_area_create(const zod_mem_policy *policy, void *data, unsigned in
     zod_mem_event e = { 0 };
 
     e.op            = ZOD_MEM_EVENT_AREA_CREATE;
-    e.policy        = zod_mem_event_token(policy);
+    e.policy        = policy->id;
     e.ptr           = zod_mem_event_token(policy);
     e.old_ptr       = zod_mem_event_token(data);
     e.size          = capacity;
@@ -2167,7 +2228,7 @@ static void area_end(zod_mem_event_op op, const zod_mem_policy *policy, unsigned
     zod_mem_event e = { 0 };
 
     e.op            = (_1byte)op;
-    e.policy        = zod_mem_event_token(policy);
+    e.policy        = policy->id;
     e.ptr           = zod_mem_event_token(policy);
     e.size          = used;
     e.old_size      = capacity;
@@ -2209,6 +2270,17 @@ bool memtrack_mute_begin(void) { return false; }
 void memtrack_mute_end(void) {}
 
 #endif
+#ifndef ZOD_SYS_MEM_POLICY_REGISTRY_H
+#define ZOD_SYS_MEM_POLICY_REGISTRY_H
+
+#include <stdbool.h>
+
+#define SYS_MEM_AREA_POLICY_NAME "area"
+
+ZOD_INTERNAL bool sys_mem_internal_policy_info(unsigned int id, zod_policy_kind *kind,
+                                               char name[ZOD_POLICY_NAME_MAX]);
+
+#endif
 
 #if ZOD_MEM_HOOKS
 
@@ -2221,6 +2293,7 @@ void memtrack_mute_end(void) {}
     #define NAME_CAP         32u
     #define THREAD_TABLE_CAP 1024u
     #define TAG_CAP          32u
+    #define POLICY_CAP       (ZOD_POLICY_FIRST_USER + ZOD_POLICY_MAX_USER)
 
     #ifndef ZOD_MEMTRACK_CLOSE_WAIT_NS
         #define ZOD_MEMTRACK_CLOSE_WAIT_NS 1000000000ull
@@ -2255,15 +2328,25 @@ static struct recorder {
     unsigned int            thread_named[THREAD_TABLE_CAP];
     unsigned int            thread_named_count;
     unsigned char           tag_named[TAG_CAP];
+    unsigned char           policy_named[POLICY_CAP];
     unsigned long long      dropped_reported;
     unsigned long long      unnamed_files;
     bool                    running;
 } g_recorder;
 
-static const char *path_tail(const char *path) {
-    size_t length = strlen(path);
+static const char *file_base_name(const char *path) {
+    const char *name = path;
+    size_t      length;
 
-    return length > ZOD_MEMLOG_MAX_TEXT ? path + (length - ZOD_MEMLOG_MAX_TEXT) : path;
+    for (const char *at = path; *at; at++) {
+        if (*at == '/' || *at == '\\') {
+            name = at + 1;
+        }
+    }
+
+    length = strlen(name);
+
+    return length > ZOD_MEMLOG_MAX_TEXT ? name + (length - ZOD_MEMLOG_MAX_TEXT) : name;
 }
 
 static unsigned int name_new_file(unsigned long long pointer) {
@@ -2275,7 +2358,8 @@ static unsigned int name_new_file(unsigned long long pointer) {
         return UNKNOWN_FILE;
     }
 
-    zod_memlog_write_string(&g_recorder.writer, id, path_tail((const char *)(uintptr_t)pointer));
+    zod_memlog_write_file_name(&g_recorder.writer, id,
+                               file_base_name((const char *)(uintptr_t)pointer));
 
     return id;
 }
@@ -2354,6 +2438,21 @@ static void name_tag_once(unsigned int tag) {
     zod_memlog_write_tag(&g_recorder.writer, (unsigned char)tag, name);
 }
 
+static void name_policy_once(unsigned long long id) {
+    zod_policy_kind kind;
+    char            name[ZOD_POLICY_NAME_MAX];
+
+    if (id >= POLICY_CAP || g_recorder.policy_named[id]) {
+        return;
+    }
+    if (!sys_mem_internal_policy_info((unsigned int)id, &kind, name)) {
+        return;
+    }
+
+    g_recorder.policy_named[id] = 1;
+    zod_memlog_write_policy(&g_recorder.writer, (unsigned int)id, (unsigned char)kind, name);
+}
+
 static void record_event(void *ctx, const zod_mem_event *event) {
     zod_mem_event sent = *event;
 
@@ -2365,6 +2464,7 @@ static void record_event(void *ctx, const zod_mem_event *event) {
     sent.file = file_id_of(event->file);
     name_thread_once(event->thread);
     name_tag_once(event->tag);
+    name_policy_once(event->policy);
 
     zod_memlog_write_events(&g_recorder.writer, &sent, 1);
 }
@@ -2425,6 +2525,7 @@ zod_memtrack_result memtrack_recorder_open(const zod_memtrack_log_cfg *cfg) {
     zod_hash_table_clear(&g_recorder.file_ids);
     g_recorder.thread_named_count = 0;
     memset(g_recorder.tag_named, 0, sizeof(g_recorder.tag_named));
+    memset(g_recorder.policy_named, 0, sizeof(g_recorder.policy_named));
     g_recorder.dropped_reported = 0;
     g_recorder.unnamed_files    = 0;
 
@@ -6724,7 +6825,8 @@ zod_mem_area *zod_mem_area_create_with_tag(unsigned int capacity, zod_mem_tag ta
         return NULL;
     }
 
-    area->policy   = area_policy_default_create();
+    area->policy = area_policy_default_create();
+    zod_mem_policy_register(&area->policy, ZOD_POLICY_KIND_AREA, SYS_MEM_AREA_POLICY_NAME);
     area->capacity = capacity;
     area->offset   = 0;
     area->data     = (unsigned char *)area + head;
@@ -7018,7 +7120,8 @@ zod_mem_linked_area *zod_mem_linked_area_create(unsigned int chunk_size, unsigne
         return NULL;
     }
 
-    area->policy     = linked_area_policy_default_create();
+    area->policy = linked_area_policy_default_create();
+    zod_mem_policy_register(&area->policy, ZOD_POLICY_KIND_AREA, SYS_MEM_AREA_POLICY_NAME);
     area->chunk_size = chunk_size;
     area->max_total  = max_total;
     area->total      = chunk_size;
@@ -7077,6 +7180,70 @@ void zod_mem_linked_area_reset(zod_mem_linked_area *area) {
     area->last          = NULL;
     area->total         = area->first->capacity;
     area->chunks        = 1;
+}
+
+#include <string.h>
+
+typedef struct policy_slot {
+    zod_atomic_u32 ready;
+    unsigned char  kind;
+    char           name[ZOD_POLICY_NAME_MAX];
+} policy_slot;
+
+static policy_slot    g_policy_slots[ZOD_POLICY_MAX_USER];
+static zod_atomic_u32 g_policy_next_id = { ZOD_POLICY_FIRST_USER };
+
+static void policy_slot_set(policy_slot *slot, zod_policy_kind kind, const char *name) {
+    size_t length = name ? strlen(name) : 0;
+
+    if (length > ZOD_POLICY_NAME_MAX - 1u) {
+        length = ZOD_POLICY_NAME_MAX - 1u;
+    }
+
+    slot->kind = (unsigned char)kind;
+    if (length > 0) {
+        memcpy(slot->name, name, length);
+    }
+    slot->name[length] = '\0';
+    zod_atomic_u32_store_release(&slot->ready, 1);
+}
+
+unsigned int zod_mem_policy_register(zod_mem_policy *policy, zod_policy_kind kind,
+                                     const char *name) {
+    unsigned int id   = zod_atomic_u32_fetch_add_relaxed(&g_policy_next_id, 1);
+    unsigned int slot = id - ZOD_POLICY_FIRST_USER;
+
+    policy->id        = id;
+    if (slot < ZOD_POLICY_MAX_USER) {
+        policy_slot_set(&g_policy_slots[slot], kind, name);
+    }
+
+    return id;
+}
+
+bool sys_mem_internal_policy_info(unsigned int id, zod_policy_kind *kind,
+                                  char name[ZOD_POLICY_NAME_MAX]) {
+    const policy_slot *slot;
+
+    if (id == ZOD_POLICY_GENERAL) {
+        *kind = ZOD_POLICY_KIND_GENERAL;
+        memcpy(name, "general", sizeof("general"));
+
+        return true;
+    }
+    if (id < ZOD_POLICY_FIRST_USER || id - ZOD_POLICY_FIRST_USER >= ZOD_POLICY_MAX_USER) {
+        return false;
+    }
+
+    slot = &g_policy_slots[id - ZOD_POLICY_FIRST_USER];
+    if (!zod_atomic_u32_load_acquire(&slot->ready)) {
+        return false;
+    }
+
+    *kind = (zod_policy_kind)slot->kind;
+    memcpy(name, slot->name, ZOD_POLICY_NAME_MAX);
+
+    return true;
 }
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN

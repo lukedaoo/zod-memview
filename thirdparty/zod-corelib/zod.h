@@ -255,23 +255,24 @@ ZOD_STATIC_INLINE int zod_mem_event_valid(const zod_mem_event *e) {
 
 enum {
 
-    ZOD_MEMLOG_VERSION        = 0x0100,
-    ZOD_MEMLOG_HEADER_SIZE    = 6,
-    ZOD_MEMLOG_HELLO_SIZE     = 24,
-    ZOD_MEMLOG_EVENT_SIZE     = 64,
-    ZOD_MEMLOG_MAX_PAYLOAD    = 64 * 1024,
-    ZOD_MEMLOG_MAX_TEXT       = 255,
-    ZOD_MEMLOG_LITTLE         = 1,
+    ZOD_MEMLOG_VERSION           = 0x0100,
+    ZOD_MEMLOG_HEADER_SIZE       = 6,
+    ZOD_MEMLOG_HELLO_SIZE        = 24,
+    ZOD_MEMLOG_EVENT_SIZE        = 64,
+    ZOD_MEMLOG_MAX_PAYLOAD       = 64 * 1024,
+    ZOD_MEMLOG_MAX_TEXT          = 255,
+    ZOD_MEMLOG_LITTLE            = 1,
 
-    ZOD_MEMLOG_STRING_ID_SIZE = 4,
-    ZOD_MEMLOG_TAG_ID_SIZE    = 1,
-    ZOD_MEMLOG_THREAD_ID_SIZE = 4,
-    ZOD_MEMLOG_TAG_ID_MAX     = 0xFF,
-    ZOD_MEMLOG_DROP_SIZE      = 20,
-    ZOD_MEMLOG_COUNT_SIZE     = 4,
-    ZOD_MEMLOG_PAD_SIZE       = 3,
-    ZOD_MEMLOG_MAGIC_SIZE     = 4,
-    ZOD_MEMLOG_EVENT_OFFSET   = ZOD_MEMLOG_HEADER_SIZE + ZOD_MEMLOG_COUNT_SIZE,
+    ZOD_MEMLOG_FILE_NAME_ID_SIZE = 4,
+    ZOD_MEMLOG_TAG_ID_SIZE       = 1,
+    ZOD_MEMLOG_THREAD_ID_SIZE    = 4,
+    ZOD_MEMLOG_TAG_ID_MAX        = 0xFF,
+    ZOD_MEMLOG_POLICY_HEAD_SIZE  = 5,
+    ZOD_MEMLOG_DROP_SIZE         = 20,
+    ZOD_MEMLOG_COUNT_SIZE        = 4,
+    ZOD_MEMLOG_PAD_SIZE          = 3,
+    ZOD_MEMLOG_MAGIC_SIZE        = 4,
+    ZOD_MEMLOG_EVENT_OFFSET      = ZOD_MEMLOG_HEADER_SIZE + ZOD_MEMLOG_COUNT_SIZE,
     ZOD_MEMLOG_MAX_BATCH = (ZOD_MEMLOG_MAX_PAYLOAD - ZOD_MEMLOG_COUNT_SIZE) / ZOD_MEMLOG_EVENT_SIZE,
 
     ZOD_MEMLOG_PACKED_BASE_SIZE = 8,
@@ -298,7 +299,7 @@ typedef enum zod_memlog_result {
 typedef enum zod_memlog_type {
     ZOD_MEMLOG_INVALID = 0,
     ZOD_MEMLOG_HELLO,
-    ZOD_MEMLOG_STRING,
+    ZOD_MEMLOG_FILE_NAME,
     ZOD_MEMLOG_TAG,
     ZOD_MEMLOG_THREAD,
     ZOD_MEMLOG_EVENT,
@@ -306,6 +307,7 @@ typedef enum zod_memlog_type {
     ZOD_MEMLOG_SNAPSHOT,
     ZOD_MEMLOG_EVENT_PACKED =
         8,
+    ZOD_MEMLOG_POLICY = 9,
 } zod_memlog_type;
 
 typedef struct zod_memlog_header {
@@ -327,6 +329,13 @@ typedef struct zod_memlog_text {
     const char *text;
     size_t      length;
 } zod_memlog_text;
+
+typedef struct zod_memlog_policy_text {
+    _4byte      id;
+    _1byte      kind;
+    const char *text;
+    size_t      length;
+} zod_memlog_policy_text;
 
 typedef struct zod_memlog_drop {
     _4byte thread;
@@ -365,11 +374,12 @@ typedef struct zod_memlog_packed_state {
 } zod_memlog_packed_state;
 
 typedef union zod_memlog_msg {
-    zod_memlog_hello  hello;
-    zod_memlog_text   text;
-    zod_memlog_wbatch wbatch;
-    zod_memlog_rbatch rbatch;
-    zod_memlog_drop   drop;
+    zod_memlog_hello       hello;
+    zod_memlog_text        text;
+    zod_memlog_wbatch      wbatch;
+    zod_memlog_rbatch      rbatch;
+    zod_memlog_drop        drop;
+    zod_memlog_policy_text policy;
 } zod_memlog_msg;
 
 #endif
@@ -551,10 +561,12 @@ ZOD_API zod_memlog_result zod_memlog_writer_init(zod_memlog_writer              
 
 ZOD_API zod_memlog_result zod_memlog_write_hello(zod_memlog_writer *writer, u64 ticks_base,
                                                  u64 utc_base_ns);
-ZOD_API zod_memlog_result zod_memlog_write_string(zod_memlog_writer *writer, u32 id,
-                                                  const char *text);
+ZOD_API zod_memlog_result zod_memlog_write_file_name(zod_memlog_writer *writer, u32 id,
+                                                     const char *text);
 ZOD_API zod_memlog_result zod_memlog_write_tag(zod_memlog_writer *writer, u8 id, const char *text);
 ZOD_API zod_memlog_result zod_memlog_write_thread(zod_memlog_writer *writer, u32 index,
+                                                  const char *text);
+ZOD_API zod_memlog_result zod_memlog_write_policy(zod_memlog_writer *writer, u32 id, u8 kind,
                                                   const char *text);
 ZOD_API zod_memlog_result zod_memlog_write_drop(zod_memlog_writer *writer, u32 thread, u64 count,
                                                 u64 time_ns);
@@ -1210,10 +1222,32 @@ typedef struct zod_mem_allocator {
     void (*free_sized)(void *context, void *src_pointer, const unsigned int size);
 } zod_mem_allocator;
 
+#define ZOD_POLICY_GENERAL    0u
+#define ZOD_POLICY_FIRST_USER 16u
+#define ZOD_POLICY_NAME_MAX   32u
+
+#ifndef ZOD_POLICY_MAX_USER
+    #define ZOD_POLICY_MAX_USER 32u
+#endif
+
+typedef enum zod_policy_kind {
+    ZOD_POLICY_KIND_GENERAL,
+    ZOD_POLICY_KIND_AREA,
+    ZOD_POLICY_KIND_USER,
+} zod_policy_kind;
+
 typedef struct zod_mem_policy {
     zod_mem_config    config;
     zod_mem_allocator allocator;
+    unsigned int      id;
 } zod_mem_policy;
+
+ZOD_EXTERN_C_BEGIN
+
+ZOD_API unsigned int zod_mem_policy_register(zod_mem_policy *policy, zod_policy_kind kind,
+                                             const char *name);
+
+ZOD_EXTERN_C_END
 
 #endif
 

@@ -590,12 +590,12 @@ enum class MemLogResult {
 };
 
 enum class MemLogType {
-    Hello  = ZOD_MEMLOG_HELLO,
-    String = ZOD_MEMLOG_STRING,
-    Tag    = ZOD_MEMLOG_TAG,
-    Thread = ZOD_MEMLOG_THREAD,
-    Event  = ZOD_MEMLOG_EVENT,
-    Drop   = ZOD_MEMLOG_DROP
+    Hello    = ZOD_MEMLOG_HELLO,
+    FileName = ZOD_MEMLOG_FILE_NAME,
+    Tag      = ZOD_MEMLOG_TAG,
+    Thread   = ZOD_MEMLOG_THREAD,
+    Event    = ZOD_MEMLOG_EVENT,
+    Drop     = ZOD_MEMLOG_DROP
 };
 
 enum class Overflow {
@@ -826,8 +826,8 @@ public:
             ::zod_memlog_write_hello(&this->m_writer, ticks_base, utc_base_ns));
     }
 
-    MemLogResult write_string(u32 id, const char *text) ZOD_NOEXCEPT {
-        return internal_base::wrap(::zod_memlog_write_string(&this->m_writer, id, text));
+    MemLogResult write_file_name(u32 id, const char *text) ZOD_NOEXCEPT {
+        return internal_base::wrap(::zod_memlog_write_file_name(&this->m_writer, id, text));
     }
 
     MemLogResult write_tag(u8 id, const char *text) ZOD_NOEXCEPT {
@@ -914,7 +914,7 @@ inline const zod_memlog_hello &hello_of(MemLogType            type,
 }
 
 inline const zod_memlog_text &text_of(MemLogType type, const zod_memlog_msg &message) ZOD_NOEXCEPT {
-    strict_assert(type == MemLogType::String || type == MemLogType::Tag ||
+    strict_assert(type == MemLogType::FileName || type == MemLogType::Tag ||
                   type == MemLogType::Thread);
 
     return message.text;
@@ -2848,6 +2848,7 @@ private:
                 .align = _align_,
             },
             .allocator = _allocator_::c_type(),
+            .id = ZOD_POLICY_GENERAL,
         };
 
         return &policy;

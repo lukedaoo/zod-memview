@@ -1,0 +1,6 @@
+-std=c99
+-I.
+-Ithirdparty/zod-corelib
+-DZOD_LIB_STATIC
+-Wall
+-Wextra
