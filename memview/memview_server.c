@@ -4,7 +4,7 @@
 
 #include "memview.h"
 #include "memview_config.h"
-#include "server/tcp_server.h"
+#include "../server/tcp_server.h"
 
 #define PORT_LIMIT 65535ul
 

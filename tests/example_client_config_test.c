@@ -5,7 +5,7 @@
 #define main example_client_main
 #include "../tools/example-client.c"
 #undef main
-#include "../memview_config.c"
+#include "../memview/memview_config.c"
 
 #define CONFIG_PATH  "build/example_client_test.zcf"
 #define MISSING_PATH "build/no-such-dir/client.config.zcf"

@@ -10,7 +10,7 @@
 
 #define ZLOG_TEXT_IMPLEMENTATION
 #include "../lib/zlog_text.h"
-#include "../memview.h"
+#include "../memview/memview.h"
 
 #define DEFAULT_CONFIG_PATH "server.config.zcf"
 #define SERVER_USAGE        "usage: example-server [--config <file>]\n"

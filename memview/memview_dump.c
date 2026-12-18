@@ -1,7 +1,7 @@
 #define ZLOG_TEXT_IMPLEMENTATION
 #include <stdio.h>
 
-#include "lib/zlog_text.h"
+#include "../lib/zlog_text.h"
 #include "memview.h"
 #include "zod.h"
 

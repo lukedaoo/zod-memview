@@ -1,6 +1,6 @@
 // memview_server: reading server.config.zcf.
-#include "../memview_config.c"
-#include "../memview_server.c"
+#include "../memview/memview_config.c"
+#include "../memview/memview_server.c"
 
 #include <stdio.h>
 #include <string.h>

@@ -5,7 +5,7 @@
 #define main example_client_main
 #include "../tools/example-client.c"
 #undef main
-#include "../memview_config.c"
+#include "../memview/memview_config.c"
 
 static int g_checks;
 static int g_failures;

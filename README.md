@@ -60,6 +60,10 @@ server {
 
 The server listens on every interface. Stop it with Ctrl-C.
 
+Three clients, `interval_ms 2000`, `max_events 8`:
+
+![example-server with three clients](misc/assets/example-server.gif)
+
 To try it, send the sample log from another terminal:
 
 ```sh
@@ -76,6 +80,8 @@ Tracks its own allocations and sends them to `example-server`. It uses corelib o
 ./build/example-client                               # reads client.config.zcf
 ./build/example-client --config <file> --name <name>
 ```
+
+![example-client output](misc/assets/example-client.png)
 
 `client.config.zcf`:
 
@@ -109,8 +115,7 @@ for n in a b c; do ./build/example-client --name $n & done
 
 | Path | What |
 | --- | --- |
-| `memview.h`, `memview_dump.c`, `memview_server.c` | The container: the functions the tools call (`memview_dump`, `memview_server_start`). |
-| `memview_config.c` | Reads a ZCF config file (used by the server and the client). |
+| `memview/` | The container: the functions the tools call (`memview_dump`, `memview_server_start`), and `memview_config` which reads a ZCF config file (used by the server and the client). |
 | `tools/` | Programs: `zlog-viewer`, `example-server`, `example-client`. |
 | `lib/` | Header-only libraries: `zlog_text.h` turns messages into text. |
 | `server/` | `tcp_server`: one thread per client, each message goes to a callback. |

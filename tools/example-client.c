@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../memview_config.h"
+#include "../memview/memview_config.h"
 #include "zod.h"
 
 #define DEFAULT_CONFIG_PATH "client.config.zcf"

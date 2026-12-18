@@ -6,8 +6,8 @@
 #define main example_client_main
 #include "../tools/example-client.c"
 #undef main
-#include "../memview_config.c"
-#include "../memview_server.c"
+#include "../memview/memview_config.c"
+#include "../memview/memview_server.c"
 #include "../server/tcp_server.c"
 
 #define SERVER_CONFIG   "build/example_client_run_test.zcf"

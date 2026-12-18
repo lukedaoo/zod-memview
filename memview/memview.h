@@ -1,7 +1,7 @@
 #ifndef MEMVIEW_H
 #define MEMVIEW_H
 
-#include "server/tcp_server.h"
+#include "../server/tcp_server.h"
 
 typedef enum memview_result {
     MEMVIEW_OK,

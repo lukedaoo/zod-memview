@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "memview.h"
+#include "../memview/memview.h"
 #include "zod.h"
 
 #define VIEWER_USAGE "usage: zlog-viewer <log.zlog> [--out <file>]\n"

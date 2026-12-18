@@ -19,19 +19,19 @@
     #define LIBS "-lpthread"
 #endif
 
-#define CC  CC_BIN " -std=c99 -O2 -Wall -Wextra -DZOD_LIB_STATIC -I. -Ithirdparty/zod-corelib"
-#define ZOD "thirdparty/zod-corelib/zod.c"
-#define OBJ "build/zod.o"
-// Memtrack needs the hooks on: the program and zod.c must be built with the same mode.
-#define OBJ_TRACK   "build/zod_track.o"
+#define CC        CC_BIN " -std=c99 -O2 -Wall -Wextra -DZOD_LIB_STATIC -I. -Ithirdparty/zod-corelib"
+#define ZOD       "thirdparty/zod-corelib/zod.c"
+#define OBJ       "build/zod.o"
+#define OBJ_TRACK "build/zod_track.o"
 #define TRACK_FLAGS "-DZOD_MEM_MODE=ZOD_MEM_MODE_PROFILE"
 
 static const char *programs[][4] = {
     // main source, more sources, output, compile flags (TRACK_FLAGS: memtrack on)
-    { "tools/zlog-viewer.c", "memview_dump.c", "zlog-viewer", "" },
-    { "tools/example-server.c", "memview_config.c memview_server.c server/tcp_server.c",
-      "example-server", "" },
-    { "tools/example-client.c", "memview_config.c", "example-client", TRACK_FLAGS },
+    { "tools/zlog-viewer.c", "memview/memview_dump.c", "zlog-viewer", "" },
+    { "tools/example-server.c",
+      "memview/memview_config.c memview/memview_server.c server/tcp_server.c", "example-server",
+      "" },
+    { "tools/example-client.c", "memview/memview_config.c", "example-client", TRACK_FLAGS },
 };
 
 static int stale(const char *out, const char *in) {
@@ -54,7 +54,7 @@ static int run(const char *cmd) {
 
 // zod.c built with the same flags as the program that links it.
 static const char *object_for(const char *flags) {
-    char cmd[512];
+    char        cmd[512];
     const char *obj = flags[0] ? OBJ_TRACK : OBJ;
 
     snprintf(cmd, sizeof(cmd), CC " %s -c " ZOD " -o %s", flags, obj);
