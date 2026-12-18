@@ -38,7 +38,6 @@ static void test_default_config_allows_the_compile_time_limit(void) {
     tcp_server_config config = tcp_server_config_default();
 
     CHECK(config.max_clients == TCP_SERVER_MAX_CLIENTS);
-    CHECK(TCP_SERVER_MAX_CLIENTS == 3u);
 }
 
 static void test_a_new_server_is_stopped(void) {
@@ -190,8 +189,9 @@ static void test_a_freed_slot_takes_a_new_client(void) {
     CHECK(seen_events(TCP_CLIENT_REFUSED) == 0);
     stop_server();
     client_close(&late);
-    client_close(&clients[1]);
-    client_close(&clients[2]);
+    for (unsigned int index = 1; index < TCP_SERVER_MAX_CLIENTS; index++) {
+        client_close(&clients[index]);
+    }
 }
 
 static void test_event_names_are_upper_case_words(void) {

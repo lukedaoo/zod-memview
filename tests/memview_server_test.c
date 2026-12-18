@@ -1,4 +1,5 @@
 // memview_server: start, stop, and a client's log reaching the hooks.
+#include "../memview_config.c"
 #include "../memview_server.c"
 
 #include <stdio.h>

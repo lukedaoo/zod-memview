@@ -16,13 +16,12 @@
 //  - REFUSED comes from the accept thread with client TCP_SERVER_NO_SLOT.
 //
 // The server listens on every interface (corelib binds INADDR_ANY).
-// A tcp_server is about 200 KiB: keep it static or on the heap.
 #ifndef TCP_SERVER_H
 #define TCP_SERVER_H
 
 #include "zod.h"
 
-#define TCP_SERVER_MAX_CLIENTS   3u
+#define TCP_SERVER_MAX_CLIENTS   4u
 #define TCP_SERVER_NO_SLOT       0xFFFFFFFFu
 #define TCP_SERVER_DEFAULT_PORT  7792u
 #define TCP_SERVER_THREAD_NAME   "tcp_client_%u"

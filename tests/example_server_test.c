@@ -3,6 +3,7 @@
 #include "../tools/example-server.c"
 #undef main
 
+#include "../memview_config.c"
 #include "../memview_server.c"
 #include "../server/tcp_server.c"
 

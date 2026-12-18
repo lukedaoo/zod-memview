@@ -1,0 +1,10 @@
+// memview example client. Sends what it allocated since the last batch, once per interval.
+client {
+    host 127.0.0.1
+    port 7792             // the server's port
+    interval_ms 5000      // how often a batch is sent (10 to 3600000)
+    max_events 1024       // per thread per interval, a power of two. The rest is dropped
+    min_size 0            // ignore allocations below this many bytes
+    sample_every 1        // keep 1 block in N (1 = all)
+    run_seconds 0         // 0 = until Ctrl-C
+}

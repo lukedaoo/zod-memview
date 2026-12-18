@@ -1,4 +1,5 @@
 // memview_server: reading server.config.zcf.
+#include "../memview_config.c"
 #include "../memview_server.c"
 
 #include <stdio.h>
@@ -90,8 +91,10 @@ static void test_zero_max_clients_is_a_config_error(void) {
 
 static void test_max_clients_over_the_limit_is_a_config_error(void) {
     tcp_server_config config;
+    char              text[64];
 
-    CHECK(load("server { max_clients 4 }\n", &config) == MEMVIEW_ERR_CONFIG);
+    snprintf(text, sizeof(text), "server { max_clients %u }\n", TCP_SERVER_MAX_CLIENTS + 1u);
+    CHECK(load(text, &config) == MEMVIEW_ERR_CONFIG);
 }
 
 static void test_a_port_over_65535_is_a_config_error(void) {

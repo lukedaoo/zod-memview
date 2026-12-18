@@ -22,12 +22,16 @@
 #define CC  CC_BIN " -std=c99 -O2 -Wall -Wextra -DZOD_LIB_STATIC -I. -Ithirdparty/zod-corelib"
 #define ZOD "thirdparty/zod-corelib/zod.c"
 #define OBJ "build/zod.o"
+// Memtrack needs the hooks on: the program and zod.c must be built with the same mode.
+#define OBJ_TRACK   "build/zod_track.o"
+#define TRACK_FLAGS "-DZOD_MEM_MODE=ZOD_MEM_MODE_PROFILE"
 
-static const char *programs[][3] = {
-    // main source, more sources, output
-    { "tools/zlog-viewer.c", "memview_dump.c", "zlog-viewer" },
-    { "tools/example-server.c", "memview_server.c server/tcp_server.c", "example-server" },
-    { "tools/example-client.c", "", "example-client" },
+static const char *programs[][4] = {
+    // main source, more sources, output, compile flags (TRACK_FLAGS: memtrack on)
+    { "tools/zlog-viewer.c", "memview_dump.c", "zlog-viewer", "" },
+    { "tools/example-server.c", "memview_config.c memview_server.c server/tcp_server.c",
+      "example-server", "" },
+    { "tools/example-client.c", "memview_config.c", "example-client", TRACK_FLAGS },
 };
 
 static int stale(const char *out, const char *in) {
@@ -48,27 +52,55 @@ static int run(const char *cmd) {
     return system(cmd);
 }
 
-static const char *tests[] = {
-    "tests/zlog_text_test.c",        "tests/memview_dump_test.c",   "tests/zlog_viewer_args_test.c",
-    "tests/tcp_server_life_test.c",  "tests/tcp_server_feed_test.c", "tests/example_server_test.c", "tests/example_server_args_test.c",
-    "tests/memview_server_config_test.c", "tests/memview_server_test.c",
+// zod.c built with the same flags as the program that links it.
+static const char *object_for(const char *flags) {
+    char cmd[512];
+    const char *obj = flags[0] ? OBJ_TRACK : OBJ;
+
+    snprintf(cmd, sizeof(cmd), CC " %s -c " ZOD " -o %s", flags, obj);
+
+    return !stale(obj, ZOD) || !run(cmd) ? obj : NULL;
+}
+
+static int build(const char *main_c, const char *more_c, const char *out, const char *flags) {
+    char        cmd[512];
+    const char *obj = object_for(flags);
+
+    if (obj == NULL) {
+        return 1;
+    }
+    snprintf(cmd, sizeof(cmd), CC " %s %s %s %s -o %s " LIBS, flags, main_c, more_c, obj, out);
+
+    return run(cmd);
+}
+
+static const char *tests[][2] = {
+    // test source, compile flags (TRACK_FLAGS: memtrack on)
+    { "tests/zlog_text_test.c", "" },
+    { "tests/memview_dump_test.c", "" },
+    { "tests/zlog_viewer_args_test.c", "" },
+    { "tests/tcp_server_life_test.c", "" },
+    { "tests/tcp_server_feed_test.c", "" },
+    { "tests/example_server_test.c", "" },
+    { "tests/example_server_args_test.c", "" },
+    { "tests/memview_server_config_test.c", "" },
+    { "tests/memview_server_test.c", "" },
+    { "tests/example_client_args_test.c", "" },
+    { "tests/example_client_config_test.c", "" },
+    { "tests/example_client_run_test.c", TRACK_FLAGS },
 };
 
 int main(int argc, char **argv) {
     char cmd[512];
 
     mkdir("build", 0755);
-    if (stale(OBJ, ZOD) && run(CC " -c " ZOD " -o " OBJ)) {
-        return 1;
-    }
     for (size_t i = 0; i < sizeof(programs) / sizeof(programs[0]); i++) {
         if (!has_code(programs[i][0])) {
             printf("skip %s (missing or empty)\n", programs[i][0]);
             continue;
         }
-        snprintf(cmd, sizeof(cmd), CC " %s %s " OBJ " -o build/%s " LIBS, programs[i][0],
-                 programs[i][1], programs[i][2]);
-        if (run(cmd)) {
+        snprintf(cmd, sizeof(cmd), "build/%s", programs[i][2]);
+        if (build(programs[i][0], programs[i][1], cmd, programs[i][3])) {
             return 1;
         }
     }
@@ -77,8 +109,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
-        snprintf(cmd, sizeof(cmd), CC " %s " OBJ " -o build/test " LIBS, tests[i]);
-        if (run(cmd) || run("build/test")) {
+        if (build(tests[i][0], "", "build/test", tests[i][1]) || run("build/test")) {
             return 1;
         }
     }

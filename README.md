@@ -2,7 +2,11 @@
 
 A set of tools to view and track your memory, built on top of zod-corelib, my custom library.
 
-Today it has two tools: `zlog-viewer` prints a memory log (`.zlog`) as text, and `example-server` receives logs from running programs over TCP and prints them.
+Tools:
+
+- `zlog-viewer`: memory log (`.zlog`) to text
+- `example-server`: receives logs over TCP, prints them live
+- `example-client`: tracks its own allocations, sends a batch to the server every few seconds
 
 ## Motivation
 
@@ -50,7 +54,7 @@ Listens for programs that send their memtrack log over TCP and prints each clien
 ```
 server {
     port 7792          // 0 picks a free port
-    max_clients 3      // 1 to 3
+    max_clients 3      // 1 to 8
 }
 ```
 
@@ -64,22 +68,60 @@ python3 -c "import socket; s=socket.create_connection(('127.0.0.1',7792)); s.sen
 
 Output is the `zlog-viewer` text, with a `# client N` line whenever the client changes (`CONNECTED`, `CLOSED`, `CUT`, `DAMAGED`, `REFUSED`).
 
+## example-client
+
+Tracks its own allocations and sends them to `example-server`. It uses corelib only, and is built with memtrack on.
+
+```sh
+./build/example-client                               # reads client.config.zcf
+./build/example-client --config <file> --name <name>
+```
+
+`client.config.zcf`:
+
+```
+client {
+    host 127.0.0.1
+    port 7792
+    interval_ms 5000     // one batch per interval
+    max_events 1024      // per thread per interval, a power of two. The rest is dropped
+    min_size 0           // ignore allocations below this many bytes
+    sample_every 1       // keep 1 block in N
+    run_seconds 0        // 0 = until Ctrl-C
+}
+```
+
+- Start `example-server` first. Without it the client prints `cannot connect` and exits 1.
+- `--name` is the thread name on the client's event lines (`t=<name>`), so you can tell clients apart.
+- Nothing is sent between intervals. One batch goes out per `interval_ms`.
+- At most `max_events` events per thread per interval. The rest are dropped, and the server prints a `DROP` line with the count.
+- A slow server never blocks the client. A full socket drops the batch and counts it.
+- Stops on Ctrl-C or after `run_seconds`, then waits for the last bytes to be sent. The server sees `CLOSED`.
+
+Memtrack is one per process, so three clients are three processes:
+
+```sh
+./build/example-server &
+for n in a b c; do ./build/example-client --name $n & done
+```
+
 ## Layout
 
 | Path | What |
 | --- | --- |
 | `memview.h`, `memview_dump.c`, `memview_server.c` | The container: the functions the tools call (`memview_dump`, `memview_server_start`). |
-| `tools/` | Programs built on `memview`: `zlog-viewer`, `example-server`. |
+| `memview_config.c` | Reads a ZCF config file (used by the server and the client). |
+| `tools/` | Programs: `zlog-viewer`, `example-server`, `example-client`. |
 | `lib/` | Header-only libraries: `zlog_text.h` turns messages into text. |
 | `server/` | `tcp_server`: one thread per client, each message goes to a callback. |
 | `app/` | The app (later). |
 | `misc/` | `assets/`, `dummy/` (sample logs), `scripts/`. |
 | `tests/` | Tests, run with `./nob test`. |
-| `server.config.zcf` | Config for `example-server`. |
+| `server.config.zcf`, `client.config.zcf` | Config for `example-server` and `example-client`. |
 
 ## AI usage
 
-AI is used to speed up the work. The architecture, the design and a significant amount of the code are by me (LD), by hand.
+AI is used to speed up the work. The architecture, the design and a amount of the code are by me (LD).
 
 ## License
 
