@@ -19,15 +19,14 @@
     #define LIBS "-lpthread"
 #endif
 
-#define CC  CC_BIN " -std=c99 -O2 -Wall -Wextra -DZOD_LIB_STATIC -Ithirdparty/zod-corelib"
+#define CC  CC_BIN " -std=c99 -O2 -Wall -Wextra -DZOD_LIB_STATIC -I. -Ithirdparty/zod-corelib"
 #define ZOD "thirdparty/zod-corelib/zod.c"
 #define OBJ "build/zod.o"
 
-static const char *programs[][2] = {
-    // source, output
-    { "cli.c", "cli" },
-    { "example-client.c", "example-client" },
-    { "zlog-viewer.c", "zlog-viewer" },
+static const char *programs[][3] = {
+    // main source, more sources, output
+    { "tools/zlog-viewer.c", "memview_dump.c", "zlog-viewer" },
+    { "tool/example-client.c", "", "example-client" },
 };
 
 static int stale(const char *out, const char *in) {
@@ -48,7 +47,8 @@ static int run(const char *cmd) {
     return system(cmd);
 }
 
-static const char *tests[] = { "tests/zlog_dump_test.c" };
+static const char *tests[] = { "tests/zlog_text_test.c", "tests/memview_dump_test.c",
+                               "tests/zlog_viewer_args_test.c" };
 
 int main(int argc, char **argv) {
     char cmd[512];
@@ -62,8 +62,8 @@ int main(int argc, char **argv) {
             printf("skip %s (missing or empty)\n", programs[i][0]);
             continue;
         }
-        snprintf(cmd, sizeof(cmd), CC " %s " OBJ " -o build/%s " LIBS, programs[i][0],
-                 programs[i][1]);
+        snprintf(cmd, sizeof(cmd), CC " %s %s " OBJ " -o build/%s " LIBS, programs[i][0],
+                 programs[i][1], programs[i][2]);
         if (run(cmd)) {
             return 1;
         }

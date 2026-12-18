@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Vendors the zod-corelib amalgam (zod.c zod.h zod.hpp zod_cpp.cpp) into thirdparty/zod-corelib.
 #
-#   scripts/vendor-corelib.sh                  committed HEAD of ../zod-corelib
-#   scripts/vendor-corelib.sh --ref v1.2       another ref
-#   scripts/vendor-corelib.sh --worktree       uncommitted files too
-#   scripts/vendor-corelib.sh --corelib DIR    corelib checkout (or set ZOD_CORELIB)
-#   scripts/vendor-corelib.sh --dest DIR       target directory
+#   misc/scripts/vendor-corelib.sh                  committed HEAD of ../zod-corelib
+#   misc/scripts/vendor-corelib.sh --ref v1.2       another ref
+#   misc/scripts/vendor-corelib.sh --worktree       uncommitted files too
+#   misc/scripts/vendor-corelib.sh --corelib DIR    corelib checkout (or set ZOD_CORELIB)
+#   misc/scripts/vendor-corelib.sh --dest DIR       target directory
 #
 # The amalgam is compiled (syntax only) before the target is touched, so a broken
 # corelib never replaces a working copy.
 set -euo pipefail
 
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 corelib=${ZOD_CORELIB:-$root/../zod-corelib}
 dest=$root/thirdparty/zod-corelib
 ref=HEAD

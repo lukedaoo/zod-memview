@@ -13,7 +13,7 @@ That keeps recording cheap, but you can't read the file.
 ## Dependencies
 
 - `gcc` or `clang` (C99), and `pthread` (`ws2_32` on Windows). Windows and macOS are untested.
-- zod-corelib, vendored as one amalgam in `thirdparty/zod-corelib/`
+- zod-corelib, vendored as one amalgam in `thirdparty/zod-corelib/`. Update it with `misc/scripts/vendor-corelib.sh` (needs `python3`, `git`, `tar`).
 
 ## Build
 
@@ -30,11 +30,23 @@ cc -o nob build.c
 ./build/zlog-viewer <log.zlog> --out <file>    # to a text file
 ```
 
-`dummy/example.zlog` is a sample log. Its dump:
+`misc/dummy/example.zlog` is a sample log. Its dump:
 
-![zlog-viewer output](assets/out.png)
+![zlog-viewer output](misc/assets/out.png)
 
 Exit code: 0 dumped (also an empty or cut log), 1 bad arguments or file error, 2 damaged log.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `memview.h`, `memview-dump.c` | The container: the functions the tools call (`memview_dump`). |
+| `tools/` | Programs built on `memview`: `zlog-viewer`. |
+| `lib/` | Header-only libraries: `zlog-text.h` turns messages into text. |
+| `server/` | The TCP server for incoming clients (not built yet). |
+| `app/` | The app (later). |
+| `misc/` | `assets/`, `dummy/` (sample logs), `scripts/`. |
+| `tests/` | Tests, run with `./nob test`. |
 
 ## AI usage
 
