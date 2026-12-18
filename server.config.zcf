@@ -1,0 +1,5 @@
+// memview server. Keys: server.port (0 = any free port), server.max_clients (1 to 3).
+server {
+    port 7792
+    max_clients 3
+}

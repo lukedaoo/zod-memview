@@ -26,7 +26,8 @@
 static const char *programs[][3] = {
     // main source, more sources, output
     { "tools/zlog-viewer.c", "memview_dump.c", "zlog-viewer" },
-    { "tool/example-client.c", "", "example-client" },
+    { "tools/example-server.c", "memview_server.c server/tcp_server.c", "example-server" },
+    { "tools/example-client.c", "", "example-client" },
 };
 
 static int stale(const char *out, const char *in) {
@@ -47,8 +48,11 @@ static int run(const char *cmd) {
     return system(cmd);
 }
 
-static const char *tests[] = { "tests/zlog_text_test.c", "tests/memview_dump_test.c",
-                               "tests/zlog_viewer_args_test.c" };
+static const char *tests[] = {
+    "tests/zlog_text_test.c",        "tests/memview_dump_test.c",   "tests/zlog_viewer_args_test.c",
+    "tests/tcp_server_life_test.c",  "tests/tcp_server_feed_test.c", "tests/example_server_test.c", "tests/example_server_args_test.c",
+    "tests/memview_server_config_test.c", "tests/memview_server_test.c",
+};
 
 int main(int argc, char **argv) {
     char cmd[512];

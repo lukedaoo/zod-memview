@@ -55,7 +55,7 @@ typedef struct zlog_text {
     zlog_text_name     policies[ZLOG_TEXT_MAX_POLICIES];
     zlog_text_thread   threads[ZLOG_TEXT_MAX_THREADS];
     unsigned int       thread_count;
-} zlog_text;  // about 1.3 MB: keep it static or on the heap
+} zlog_text;
 
 void             zlog_text_init(zlog_text *state, FILE *out);
 zlog_text_result zlog_text_message(zlog_text *state, zod_memlog_type type,

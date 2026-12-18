@@ -4,7 +4,7 @@
 #define main zlog_viewer_main
 #include "../tools/zlog-viewer.c"
 #undef main
-#include "../memview-dump.c"
+#include "../memview_dump.c"
 
 static int g_checks;
 static int g_failures;

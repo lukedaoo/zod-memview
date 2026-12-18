@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../memview-dump.c"
+#include "../memview_dump.c"
 
 #define EXAMPLE_LOG   "misc/dummy/example.zlog"
 #define OUT_PATH      "build/memview_dump_test.out.txt"

@@ -73,6 +73,8 @@ static int viewer_exit_code(memview_result result) {
         case MEMVIEW_ERR_OPEN:
         case MEMVIEW_ERR_WRITE:
         case MEMVIEW_ERR_IO:
+        case MEMVIEW_ERR_CONFIG:
+        case MEMVIEW_ERR_SERVER:
             return EXIT_USAGE;
     }
 
