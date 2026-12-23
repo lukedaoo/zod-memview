@@ -2,18 +2,19 @@
 #include "tcp_test_util.h"
 
 static void send_with_socket_writer(zod_net_socket *client) {
-    static unsigned char  scratch[ZOD_MEMLOG_STREAM_SCRATCH];
-    static unsigned char  staging[ZOD_MEMLOG_STREAM_SCRATCH];
-    zod_memlog_socket_cfg cfg = { ZOD_MEMLOG_SOCKET_TCP, client, NULL, staging, sizeof(staging) };
-    zod_memlog_socket     state;
-    zod_memlog_writer_policy policy;
-    zod_memlog_writer        writer;
+    static unsigned char       scratch[ZOD_MEMTRACK_STREAM_SCRATCH];
+    static unsigned char       staging[ZOD_MEMTRACK_STREAM_SCRATCH];
+    zod_memtrack_socket_cfg    cfg = { ZOD_MEMTRACK_SOCKET_TCP, client, NULL, staging,
+                                       sizeof(staging) };
+    zod_memtrack_socket        state;
+    zod_memtrack_writer_policy policy;
+    zod_memtrack_writer        writer;
 
-    zod_memlog_socket_init(&state, &cfg);
-    policy = zod_memlog_writer_stream(zod_memlog_sink_to_socket(&state));
-    zod_memlog_writer_init(&writer, &policy, scratch, sizeof(scratch));
-    zod_memlog_write_hello(&writer, 1000u, 0u);
-    zod_memlog_write_file_name(&writer, FILE_ID, "a.c");
+    zod_memtrack_socket_init(&state, &cfg);
+    policy = zod_memtrack_writer_stream(zod_memtrack_sink_to_socket(&state));
+    zod_memtrack_writer_init(&writer, &policy, scratch, sizeof(scratch));
+    zod_memtrack_write_hello(&writer, 1000u, 0u);
+    zod_memtrack_write_file_name(&writer, FILE_ID, "a.c");
     write_events(&writer);
 }
 
@@ -25,9 +26,9 @@ static void test_messages_arrive_in_order(void) {
     send_with_socket_writer(&client);
 
     CHECK(wait_messages(LOG_MESSAGES));
-    CHECK(g_tally.types[0] == ZOD_MEMLOG_HELLO);
-    CHECK(g_tally.types[1] == ZOD_MEMLOG_FILE_NAME);
-    CHECK(g_tally.types[2] == ZOD_MEMLOG_EVENT);
+    CHECK(g_tally.types[0] == ZOD_MEMTRACK_MSG_HELLO);
+    CHECK(g_tally.types[1] == ZOD_MEMTRACK_MSG_FILE_NAME);
+    CHECK(g_tally.types[2] == ZOD_MEMTRACK_MSG_EVENT);
     client_close(&client);
     stop_server();
 }

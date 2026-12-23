@@ -28,10 +28,10 @@ static int g_failures;
 
 static unsigned char g_log[LOG_CAP];
 static size_t        g_log_len;
-static unsigned char g_scratch[ZOD_MEMLOG_STREAM_SCRATCH];
+static unsigned char g_scratch[ZOD_MEMTRACK_STREAM_SCRATCH];
 static char          g_text[OUT_CAP];
 
-static void write_event(zod_memlog_writer *writer, unsigned long long policy) {
+static void write_event(zod_memtrack_writer *writer, unsigned long long policy) {
     zod_mem_event event = { 0 };
 
     event.time_ns       = TICKS_BASE_NS + 5u;
@@ -42,40 +42,40 @@ static void write_event(zod_memlog_writer *writer, unsigned long long policy) {
     event.line          = 7u;
     event.policy        = policy;
 
-    zod_memlog_write_events(writer, &event, 1);
+    zod_memtrack_write_events(writer, &event, 1);
 }
 
 // hello, a file, a thread, a tag, two named policies, then one event per policy id.
 static void build_log(void) {
-    zod_bytes_writer         out    = zod_bytes_writer_of(g_log, sizeof(g_log));
-    zod_memlog_writer_policy policy = zod_memlog_writer_stream(zod_memlog_sink_to_ram(&out));
-    zod_memlog_writer        writer;
+    zod_bytes_writer           out    = zod_bytes_writer_of(g_log, sizeof(g_log));
+    zod_memtrack_writer_policy policy = zod_memtrack_writer_stream(zod_memtrack_sink_to_ram(&out));
+    zod_memtrack_writer        writer;
 
-    zod_memlog_writer_init(&writer, &policy, g_scratch, sizeof(g_scratch));
-    zod_memlog_write_hello(&writer, TICKS_BASE_NS, UTC_BASE_NS);
-    zod_memlog_write_file_name(&writer, FILE_ID, "mesh.c");
-    zod_memlog_write_thread(&writer, THREAD_ID, "main");
-    zod_memlog_write_tag(&writer, 0, "GENERAL");
-    zod_memlog_write_policy(&writer, ZOD_POLICY_GENERAL, ZOD_POLICY_KIND_GENERAL, "general");
-    zod_memlog_write_policy(&writer, AREA_POLICY_ID, ZOD_POLICY_KIND_AREA, "audio");
+    zod_memtrack_writer_init(&writer, &policy, g_scratch, sizeof(g_scratch));
+    zod_memtrack_write_hello(&writer, TICKS_BASE_NS, UTC_BASE_NS);
+    zod_memtrack_write_file_name(&writer, FILE_ID, "mesh.c");
+    zod_memtrack_write_thread(&writer, THREAD_ID, "main");
+    zod_memtrack_write_tag(&writer, 0, "GENERAL");
+    zod_memtrack_write_policy(&writer, ZOD_POLICY_GENERAL, ZOD_POLICY_KIND_GENERAL, "general");
+    zod_memtrack_write_policy(&writer, AREA_POLICY_ID, ZOD_POLICY_KIND_AREA, "audio");
     write_event(&writer, ZOD_POLICY_GENERAL);
     write_event(&writer, AREA_POLICY_ID);
     write_event(&writer, UNNAMED_POLICY);
-    zod_memlog_flush(&writer);
+    zod_memtrack_flush(&writer);
 
     g_log_len = out.len;
 }
 
 static zlog_text_result dump(zlog_text *state, const unsigned char *bytes, size_t len) {
-    static unsigned char        storage[ZOD_MEMLOG_READER_BUF_SIZE];
-    zod_bytes_reader            in     = zod_bytes_reader_of(bytes, len);
-    zod_memlog_transport_source source = zod_memlog_source_from_ram(&in);
-    zod_memlog_reader           reader;
-    FILE                       *file = tmpfile();
-    size_t                      got;
-    zlog_text_result            result;
+    static unsigned char          storage[ZOD_MEMTRACK_READER_BUF_SIZE];
+    zod_bytes_reader              in     = zod_bytes_reader_of(bytes, len);
+    zod_memtrack_transport_source source = zod_memtrack_source_from_ram(&in);
+    zod_memtrack_reader           reader;
+    FILE                         *file = tmpfile();
+    size_t                        got;
+    zlog_text_result              result;
 
-    zod_memlog_reader_init(&reader, &source, storage, sizeof(storage));
+    zod_memtrack_reader_init(&reader, &source, storage, sizeof(storage));
     zlog_text_init(state, file);
     result = zlog_text_dump(state, &reader);
 
@@ -151,7 +151,7 @@ static void test_an_empty_log_is_ok_and_prints_nothing(void) {
 static void test_each_state_keeps_its_own_names(void) {
     static zlog_text first;
     static zlog_text second;
-    zod_memlog_msg   message = { 0 };
+    zod_memtrack_msg message = { 0 };
     FILE            *file    = tmpfile();
     size_t           got;
 
@@ -161,7 +161,7 @@ static void test_each_state_keeps_its_own_names(void) {
     message.text.id     = FILE_ID;
     message.text.text   = "mesh.c";
     message.text.length = 6;
-    zlog_text_message(&first, ZOD_MEMLOG_FILE_NAME, &message);
+    zlog_text_message(&first, ZOD_MEMTRACK_MSG_FILE_NAME, &message);
     rewind(file);
     got         = fread(g_text, 1, sizeof(g_text) - 1, file);
     g_text[got] = '\0';

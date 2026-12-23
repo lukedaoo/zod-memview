@@ -55,16 +55,17 @@ static const char *text_so_far(void) {
 }
 
 static size_t build_log(unsigned char *out, size_t cap, log_kind kind) {
-    static unsigned char     scratch[ZOD_MEMLOG_STREAM_SCRATCH];
+    static unsigned char       scratch[ZOD_MEMTRACK_STREAM_SCRATCH];
     zod_bytes_writer         bytes  = zod_bytes_writer_of(out, cap);
-    zod_memlog_writer_policy policy = zod_memlog_writer_stream(zod_memlog_sink_to_ram(&bytes));
-    zod_memlog_writer        writer;
+    zod_memtrack_writer_policy policy =
+        zod_memtrack_writer_stream(zod_memtrack_sink_to_ram(&bytes));
+    zod_memtrack_writer      writer;
     zod_mem_event            event = { 0 };
 
-    zod_memlog_writer_init(&writer, &policy, scratch, sizeof(scratch));
-    zod_memlog_write_hello(&writer, 1000u, 0u);
+    zod_memtrack_writer_init(&writer, &policy, scratch, sizeof(scratch));
+    zod_memtrack_write_hello(&writer, 1000u, 0u);
     if (kind == LOG_WITH_FILE_NAME) {
-        zod_memlog_write_file_name(&writer, FILE_ID, "a.c");
+        zod_memtrack_write_file_name(&writer, FILE_ID, "a.c");
     }
     event.time_ns = 1005u;
     event.op      = ZOD_MEM_EVENT_ALLOC;
@@ -72,25 +73,25 @@ static size_t build_log(unsigned char *out, size_t cap, log_kind kind) {
     event.size    = 32u;
     event.file    = FILE_ID;
     event.line    = 7u;
-    zod_memlog_write_events(&writer, &event, 1);
-    zod_memlog_flush(&writer);
+    zod_memtrack_write_events(&writer, &event, 1);
+    zod_memtrack_flush(&writer);
 
     return bytes.len;
 }
 
 // What the server does for one client: every message of the log goes to on_message.
 static void feed(unsigned int client, log_kind kind) {
-    static unsigned char        storage[ZOD_MEMLOG_READER_BUF_SIZE];
+    static unsigned char          storage[ZOD_MEMTRACK_READER_BUF_SIZE];
     unsigned char               log[LOG_CAP];
     size_t                      len    = build_log(log, sizeof(log), kind);
     zod_bytes_reader            in     = zod_bytes_reader_of(log, len);
-    zod_memlog_transport_source source = zod_memlog_source_from_ram(&in);
-    zod_memlog_reader           reader;
-    zod_memlog_type             type;
-    zod_memlog_msg              msg;
+    zod_memtrack_transport_source source = zod_memtrack_source_from_ram(&in);
+    zod_memtrack_reader           reader;
+    zod_memtrack_msg_type         type;
+    zod_memtrack_msg              msg;
 
-    zod_memlog_reader_init(&reader, &source, storage, sizeof(storage));
-    while (zod_memlog_next(&reader, &type, &msg) == ZOD_MEMLOG_OK) {
+    zod_memtrack_reader_init(&reader, &source, storage, sizeof(storage));
+    while (zod_memtrack_next(&reader, &type, &msg) == ZOD_MEMTRACK_OK) {
         g_config.on_message(g_config.ctx, client, type, &msg);
     }
 }

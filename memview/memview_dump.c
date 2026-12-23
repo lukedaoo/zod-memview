@@ -32,14 +32,14 @@ static memview_result close_out(FILE *out, const char *out_path) {
 }
 
 memview_result memview_dump(const char *log_path, const char *out_path) {
-    static unsigned char        reader_storage[ZOD_MEMLOG_READER_BUF_SIZE];
-    static zlog_text            state;
-    zod_file                    log_file = { .storage = { 0 } };
-    zod_memlog_transport_source source;
-    zod_memlog_reader           reader;
-    FILE                       *out = stdout;
-    memview_result              result;
-    memview_result              closed;
+    static unsigned char          reader_storage[ZOD_MEMTRACK_READER_BUF_SIZE];
+    static zlog_text              state;
+    zod_file                      log_file = { .storage = { 0 } };
+    zod_memtrack_transport_source source;
+    zod_memtrack_reader           reader;
+    FILE                         *out = stdout;
+    memview_result                result;
+    memview_result                closed;
 
     if (zod_file_open(&log_file, log_path, ZOD_FILE_READ) != ZOD_FILE_OK) {
         fprintf(stderr, "memview: cannot open %s\n", log_path);
@@ -54,8 +54,8 @@ memview_result memview_dump(const char *log_path, const char *out_path) {
         return MEMVIEW_ERR_WRITE;
     }
 
-    source = zod_memlog_source_from_file(&log_file);
-    zod_memlog_reader_init(&reader, &source, reader_storage, sizeof(reader_storage));
+    source = zod_memtrack_source_from_file(&log_file);
+    zod_memtrack_reader_init(&reader, &source, reader_storage, sizeof(reader_storage));
     zlog_text_init(&state, out);
     result = result_of(zlog_text_dump(&state, &reader));
 

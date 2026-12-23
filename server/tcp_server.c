@@ -33,30 +33,29 @@ static void fire(const tcp_server *server, unsigned int client, tcp_client_event
     }
 }
 
-static tcp_client_event event_for(zod_memlog_result result) {
-    if (result == ZOD_MEMLOG_END) {
+static tcp_client_event event_for(zod_memtrack_result result) {
+    if (result == ZOD_MEMTRACK_END) {
         return TCP_CLIENT_CLOSED;
     }
-    if (result == ZOD_MEMLOG_ERR_FORMAT) {
+    if (result == ZOD_MEMTRACK_ERR_FORMAT) {
         return TCP_CLIENT_DAMAGED;
     }
 
     return TCP_CLIENT_CUT;
 }
 
-// Reads until the stream ends, breaks or the server stops. Returns how it ended.
 static tcp_client_event read_stream(tcp_client_slot *slot) {
     tcp_server     *server = slot->server;
-    zod_memlog_type type;
-    zod_memlog_msg  msg;
+    zod_memtrack_msg_type type;
+    zod_memtrack_msg      msg;
 
     while (!stop_wanted(server)) {
-        zod_memlog_result result = zod_memlog_next(&slot->reader, &type, &msg);
+        zod_memtrack_result result = zod_memtrack_next(&slot->reader, &type, &msg);
 
-        if (result == ZOD_MEMLOG_AGAIN) {
+        if (result == ZOD_MEMTRACK_AGAIN) {
             continue;
         }
-        if (result != ZOD_MEMLOG_OK) {
+        if (result != ZOD_MEMTRACK_OK) {
             return event_for(result);
         }
         server->config.on_message(server->config.ctx, slot->index, type, &msg);
@@ -65,8 +64,6 @@ static tcp_client_event read_stream(tcp_client_slot *slot) {
     return TCP_CLIENT_CLOSED;
 }
 
-// The slot is marked done before the last callback, so a client that connects right after
-// seeing that event finds the slot free once the accept thread has joined this thread.
 static int client_main(void *arg) {
     tcp_client_slot *slot   = (tcp_client_slot *)arg;
     tcp_server      *server = slot->server;
@@ -110,8 +107,8 @@ static tcp_client_slot *free_slot(tcp_server *server) {
 }
 
 static tcp_server_result slot_open(tcp_client_slot *slot, zod_net_socket *accepted) {
-    zod_memlog_socket_cfg       cfg;
-    zod_memlog_transport_source source;
+    zod_memtrack_socket_cfg       cfg;
+    zod_memtrack_transport_source source;
     zod_thread_cfg              thread_cfg;
 
     memset(&cfg, 0, sizeof(cfg));
@@ -121,11 +118,11 @@ static tcp_server_result slot_open(tcp_client_slot *slot, zod_net_socket *accept
     slot->socket = *accepted;
     memset(accepted, 0, sizeof(*accepted));
 
-    cfg.kind   = ZOD_MEMLOG_SOCKET_TCP;
+    cfg.kind   = ZOD_MEMTRACK_SOCKET_TCP;
     cfg.socket = &slot->socket;
-    zod_memlog_socket_init(&slot->transport, &cfg);
-    source = zod_memlog_source_from_socket(&slot->transport);
-    zod_memlog_reader_init(&slot->reader, &source, slot->buffer, sizeof(slot->buffer));
+    zod_memtrack_socket_init(&slot->transport, &cfg);
+    source = zod_memtrack_source_from_socket(&slot->transport);
+    zod_memtrack_reader_init(&slot->reader, &source, slot->buffer, sizeof(slot->buffer));
 
     snprintf(slot->thread_name, sizeof(slot->thread_name), TCP_SERVER_THREAD_NAME, slot->index);
     thread_cfg.fn   = client_main;
@@ -227,8 +224,6 @@ tcp_server_result tcp_server_start(tcp_server *server) {
     return TCP_SERVER_OK;
 }
 
-// Order matters: join every thread before closing the listener, a socket must not be closed
-// under a thread that is waiting on it.
 tcp_server_result tcp_server_stop(tcp_server *server) {
     if (server == NULL) {
         return TCP_SERVER_ERR_ARG;

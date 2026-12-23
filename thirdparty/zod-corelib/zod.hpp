@@ -1,7 +1,7 @@
 #include "zod.h"
 
-#ifndef ZOD_CPP_SYS_MEMLOG_HPP
-#define ZOD_CPP_SYS_MEMLOG_HPP
+#ifndef ZOD_CPP_SYS_MEMTRACK_STREAM_HPP
+#define ZOD_CPP_SYS_MEMTRACK_STREAM_HPP
 
 #include <stddef.h>
 
@@ -409,6 +409,12 @@ public:
     const zod_net_policy &c_ref() const ZOD_NOEXCEPT { return this->m_policy; }
 };
 
+enum class State {
+    Closed     = ZOD_NET_STATE_CLOSED,
+    Connecting = ZOD_NET_STATE_CONNECTING,
+    Open       = ZOD_NET_STATE_OPEN,
+};
+
 class Address {
 private:
     zod_net_address m_address;
@@ -458,6 +464,10 @@ protected:
 public:
     bool is_open() const ZOD_NOEXCEPT { return this->m_open; }
 
+    State state() const ZOD_NOEXCEPT {
+        return static_cast<State>(::zod_net_state_of(&this->m_socket));
+    }
+
     void close() ZOD_NOEXCEPT {
         ::zod_net_close(&this->m_socket);
         this->m_open = false;
@@ -487,6 +497,21 @@ public:
         Result result = wrap(::zod_net_connect(&this->m_socket, &policy.c_ref(), host, port));
 
         this->mark(result);
+        return result;
+    }
+
+    Result connect_begin(const Policy &policy, const Address &address) ZOD_NOEXCEPT {
+        Result result =
+            wrap(::zod_net_connect_begin(&this->m_socket, &policy.c_ref(), &address.c_ref()));
+
+        this->m_open = this->m_open || result == Result::OK || result == Result::Again;
+        return result;
+    }
+
+    Result connect_poll() ZOD_NOEXCEPT {
+        Result result = wrap(::zod_net_connect_poll(&this->m_socket));
+
+        this->m_open  = this->m_open && result != Result::ErrConnect && result != Result::ErrState;
         return result;
     }
 
@@ -575,41 +600,44 @@ public:
 #endif
 
 namespace zod {
-namespace memlog {
+namespace memtrack {
 
-enum class MemLogResult {
-    Ok        = ZOD_MEMLOG_OK,
-    Again     = ZOD_MEMLOG_AGAIN,
-    End       = ZOD_MEMLOG_END,
-    ErrTrunc  = ZOD_MEMLOG_ERR_TRUNC,
-    ErrFormat = ZOD_MEMLOG_ERR_FORMAT,
-    ErrIo     = ZOD_MEMLOG_ERR_IO,
-    ErrArg    = ZOD_MEMLOG_ERR_ARG,
-    ErrSink   = ZOD_MEMLOG_ERR_SINK,
-    ErrSpace  = ZOD_MEMLOG_ERR_SPACE
+enum class MemTrackResult {
+    Ok        = ZOD_MEMTRACK_OK,
+    Again     = ZOD_MEMTRACK_AGAIN,
+    End       = ZOD_MEMTRACK_END,
+    ErrState  = ZOD_MEMTRACK_ERR_STATE,
+    ErrMode   = ZOD_MEMTRACK_ERR_MODE,
+    ErrSys    = ZOD_MEMTRACK_ERR_SYS,
+    ErrTrunc  = ZOD_MEMTRACK_ERR_TRUNC,
+    ErrFormat = ZOD_MEMTRACK_ERR_FORMAT,
+    ErrIo     = ZOD_MEMTRACK_ERR_IO,
+    ErrArg    = ZOD_MEMTRACK_ERR_ARG,
+    ErrSink   = ZOD_MEMTRACK_ERR_SINK,
+    ErrSpace  = ZOD_MEMTRACK_ERR_SPACE
 };
 
-enum class MemLogType {
-    Hello    = ZOD_MEMLOG_HELLO,
-    FileName = ZOD_MEMLOG_FILE_NAME,
-    Tag      = ZOD_MEMLOG_TAG,
-    Thread   = ZOD_MEMLOG_THREAD,
-    Event    = ZOD_MEMLOG_EVENT,
-    Drop     = ZOD_MEMLOG_DROP
+enum class MemTrackMsgType {
+    Hello    = ZOD_MEMTRACK_MSG_HELLO,
+    FileName = ZOD_MEMTRACK_MSG_FILE_NAME,
+    Tag      = ZOD_MEMTRACK_MSG_TAG,
+    Thread   = ZOD_MEMTRACK_MSG_THREAD,
+    Event    = ZOD_MEMTRACK_MSG_EVENT,
+    Drop     = ZOD_MEMTRACK_MSG_DROP
 };
 
 enum class Overflow {
-    Drop  = ZOD_MEMLOG_OVERFLOW_DROP,
-    Block = ZOD_MEMLOG_OVERFLOW_BLOCK,
-    Fail  = ZOD_MEMLOG_OVERFLOW_FAIL
+    Drop  = ZOD_MEMTRACK_OVERFLOW_DROP,
+    Block = ZOD_MEMTRACK_OVERFLOW_BLOCK,
+    Fail  = ZOD_MEMTRACK_OVERFLOW_FAIL
 };
 
-enum class EventFormat { Wide = ZOD_MEMLOG_FORMAT_WIDE, Packed = ZOD_MEMLOG_FORMAT_PACKED };
+enum class EventFormat { Wide = ZOD_MEMTRACK_FORMAT_WIDE, Packed = ZOD_MEMTRACK_FORMAT_PACKED };
 
 namespace internal_base {
 
-inline MemLogResult wrap(zod_memlog_result result) ZOD_NOEXCEPT {
-    return static_cast<MemLogResult>(result);
+inline MemTrackResult wrap(zod_memtrack_result result) ZOD_NOEXCEPT {
+    return static_cast<MemTrackResult>(result);
 }
 
 }
@@ -626,113 +654,115 @@ public:
 };
 
 template <u32 _max_events_>
-using Scratch       = Buffer<ZOD_MEMLOG_SCRATCH_SIZE(_max_events_)>;
+using Scratch       = Buffer<ZOD_MEMTRACK_SCRATCH_SIZE(_max_events_)>;
 
-using BatchScratch  = Scratch<ZOD_MEMLOG_BATCH_EVENTS>;
-using StreamScratch = Scratch<ZOD_MEMLOG_STREAM_EVENTS>;
-using ReaderStorage = Buffer<ZOD_MEMLOG_READER_BUF_SIZE>;
+using BatchScratch  = Scratch<ZOD_MEMTRACK_BATCH_EVENTS>;
+using StreamScratch = Scratch<ZOD_MEMTRACK_STREAM_EVENTS>;
+using ReaderStorage = Buffer<ZOD_MEMTRACK_READER_BUF_SIZE>;
 
-enum class SocketKind { Tcp = ZOD_MEMLOG_SOCKET_TCP, Udp = ZOD_MEMLOG_SOCKET_UDP };
+enum class SocketKind { Tcp = ZOD_MEMTRACK_SOCKET_TCP, Udp = ZOD_MEMTRACK_SOCKET_UDP };
 
 class Socket {
 private:
-    zod_memlog_socket m_state;
+    zod_memtrack_socket m_state;
 public:
     Socket() ZOD_NOEXCEPT : m_state() {}
 
-    MemLogResult init(SocketKind kind, zod::net::detail::Handle &socket, void *staging,
-                      size_t staging_capacity, const zod::net::Address *peer = 0) ZOD_NOEXCEPT {
-        zod_memlog_socket_cfg cfg;
+    MemTrackResult init(SocketKind kind, zod::net::detail::Handle &socket, void *staging,
+                        size_t staging_capacity, const zod::net::Address *peer = 0) ZOD_NOEXCEPT {
+        zod_memtrack_socket_cfg cfg;
 
-        cfg.kind             = static_cast<zod_memlog_socket_kind>(kind);
+        cfg.kind             = static_cast<zod_memtrack_socket_kind>(kind);
         cfg.socket           = &socket.c_ref();
         cfg.peer             = peer == 0 ? 0 : &peer->c_ref();
         cfg.staging          = staging;
         cfg.staging_capacity = staging_capacity;
 
-        return internal_base::wrap(::zod_memlog_socket_init(&this->m_state, &cfg));
+        return internal_base::wrap(::zod_memtrack_socket_init(&this->m_state, &cfg));
     }
 
     template <size_t _size_>
-    MemLogResult init(SocketKind kind, zod::net::detail::Handle &socket, Buffer<_size_> &staging,
-                      const zod::net::Address *peer = 0) ZOD_NOEXCEPT {
+    MemTrackResult init(SocketKind kind, zod::net::detail::Handle &socket, Buffer<_size_> &staging,
+                        const zod::net::Address *peer = 0) ZOD_NOEXCEPT {
         return this->init(kind, socket, staging.data(), staging.size(), peer);
     }
 
-    size_t max_write() const ZOD_NOEXCEPT { return ::zod_memlog_socket_max_write(&this->m_state); }
+    size_t max_write() const ZOD_NOEXCEPT {
+        return ::zod_memtrack_socket_max_write(&this->m_state);
+    }
 
-    size_t pending() const ZOD_NOEXCEPT { return ::zod_memlog_socket_pending(&this->m_state); }
+    size_t pending() const ZOD_NOEXCEPT { return ::zod_memtrack_socket_pending(&this->m_state); }
 
-    zod_memlog_socket       &c_ref() ZOD_NOEXCEPT { return this->m_state; }
-    const zod_memlog_socket &c_ref() const ZOD_NOEXCEPT { return this->m_state; }
+    zod_memtrack_socket       &c_ref() ZOD_NOEXCEPT { return this->m_state; }
+    const zod_memtrack_socket &c_ref() const ZOD_NOEXCEPT { return this->m_state; }
 };
 
 class Sink {
 public:
     Sink() = delete;
-    static zod_memlog_transport_sink ram(zod_bytes_writer &log_writer) ZOD_NOEXCEPT {
-        return ::zod_memlog_sink_to_ram(&log_writer);
+    static zod_memtrack_transport_sink ram(zod_bytes_writer &log_writer) ZOD_NOEXCEPT {
+        return ::zod_memtrack_sink_to_ram(&log_writer);
     }
 
-    static zod_memlog_transport_sink ram(zod::io::BytesWriter &log_writer) ZOD_NOEXCEPT {
-        return ::zod_memlog_sink_to_ram(&log_writer.c_ref());
+    static zod_memtrack_transport_sink ram(zod::io::BytesWriter &log_writer) ZOD_NOEXCEPT {
+        return ::zod_memtrack_sink_to_ram(&log_writer.c_ref());
     }
 
-    static zod_memlog_transport_sink file(zod_file &log_file) ZOD_NOEXCEPT {
-        return ::zod_memlog_sink_to_file(&log_file);
+    static zod_memtrack_transport_sink file(zod_file &log_file) ZOD_NOEXCEPT {
+        return ::zod_memtrack_sink_to_file(&log_file);
     }
 
-    static zod_memlog_transport_sink file(zod::io::File &log_file) ZOD_NOEXCEPT {
-        return ::zod_memlog_sink_to_file(&log_file.c_ref());
+    static zod_memtrack_transport_sink file(zod::io::File &log_file) ZOD_NOEXCEPT {
+        return ::zod_memtrack_sink_to_file(&log_file.c_ref());
     }
 
-    static zod_memlog_transport_sink socket(zod_memlog_socket &state) ZOD_NOEXCEPT {
-        return ::zod_memlog_sink_to_socket(&state);
+    static zod_memtrack_transport_sink socket(zod_memtrack_socket &state) ZOD_NOEXCEPT {
+        return ::zod_memtrack_sink_to_socket(&state);
     }
 
-    static zod_memlog_transport_sink socket(Socket &state) ZOD_NOEXCEPT {
-        return ::zod_memlog_sink_to_socket(&state.c_ref());
+    static zod_memtrack_transport_sink socket(Socket &state) ZOD_NOEXCEPT {
+        return ::zod_memtrack_sink_to_socket(&state.c_ref());
     }
 };
 
 class Source {
 public:
     Source() = delete;
-    static zod_memlog_transport_source ram(zod_bytes_reader &log_reader) ZOD_NOEXCEPT {
-        return ::zod_memlog_source_from_ram(&log_reader);
+    static zod_memtrack_transport_source ram(zod_bytes_reader &log_reader) ZOD_NOEXCEPT {
+        return ::zod_memtrack_source_from_ram(&log_reader);
     }
 
-    static zod_memlog_transport_source ram(zod::io::BytesReader &log_reader) ZOD_NOEXCEPT {
-        return ::zod_memlog_source_from_ram(&log_reader.c_ref());
+    static zod_memtrack_transport_source ram(zod::io::BytesReader &log_reader) ZOD_NOEXCEPT {
+        return ::zod_memtrack_source_from_ram(&log_reader.c_ref());
     }
 
-    static zod_memlog_transport_source file(zod_file &log_file) ZOD_NOEXCEPT {
-        return ::zod_memlog_source_from_file(&log_file);
+    static zod_memtrack_transport_source file(zod_file &log_file) ZOD_NOEXCEPT {
+        return ::zod_memtrack_source_from_file(&log_file);
     }
 
-    static zod_memlog_transport_source file(zod::io::File &log_file) ZOD_NOEXCEPT {
-        return ::zod_memlog_source_from_file(&log_file.c_ref());
+    static zod_memtrack_transport_source file(zod::io::File &log_file) ZOD_NOEXCEPT {
+        return ::zod_memtrack_source_from_file(&log_file.c_ref());
     }
 
-    static zod_memlog_transport_source socket(zod_memlog_socket &state) ZOD_NOEXCEPT {
-        return ::zod_memlog_source_from_socket(&state);
+    static zod_memtrack_transport_source socket(zod_memtrack_socket &state) ZOD_NOEXCEPT {
+        return ::zod_memtrack_source_from_socket(&state);
     }
 
-    static zod_memlog_transport_source socket(Socket &state) ZOD_NOEXCEPT {
-        return ::zod_memlog_source_from_socket(&state.c_ref());
+    static zod_memtrack_transport_source socket(Socket &state) ZOD_NOEXCEPT {
+        return ::zod_memtrack_source_from_socket(&state.c_ref());
     }
 };
 
 class Tee {
 private:
-    zod_memlog_tee            m_tee;
-    zod_memlog_transport_sink m_inputs[ZOD_MEMLOG_TEE_MAX];
-    unsigned int              m_count;
+    zod_memtrack_tee            m_tee;
+    zod_memtrack_transport_sink m_inputs[ZOD_MEMTRACK_TEE_MAX];
+    unsigned int                m_count;
 public:
     Tee() ZOD_NOEXCEPT : m_tee(), m_inputs(), m_count(0) {}
 
-    bool add(const zod_memlog_transport_sink &sink) ZOD_NOEXCEPT {
-        if (this->m_count == ZOD_MEMLOG_TEE_MAX) {
+    bool add(const zod_memtrack_transport_sink &sink) ZOD_NOEXCEPT {
+        if (this->m_count == ZOD_MEMTRACK_TEE_MAX) {
             return false;
         }
 
@@ -741,23 +771,23 @@ public:
         return true;
     }
 
-    zod_memlog_transport_sink sink() ZOD_NOEXCEPT {
-        return ::zod_memlog_sink_tee(&this->m_tee, this->m_inputs, this->m_count);
+    zod_memtrack_transport_sink sink() ZOD_NOEXCEPT {
+        return ::zod_memtrack_sink_tee(&this->m_tee, this->m_inputs, this->m_count);
     }
 };
 
 class Policy {
 private:
-    zod_memlog_writer_policy m_policy;
+    zod_memtrack_writer_policy m_policy;
 public:
-    explicit Policy(const zod_memlog_writer_policy &policy) ZOD_NOEXCEPT : m_policy(policy) {}
+    explicit Policy(const zod_memtrack_writer_policy &policy) ZOD_NOEXCEPT : m_policy(policy) {}
 
-    static Policy batch(const zod_memlog_transport_sink &sink) ZOD_NOEXCEPT {
-        return Policy(::zod_memlog_writer_batch(sink));
+    static Policy batch(const zod_memtrack_transport_sink &sink) ZOD_NOEXCEPT {
+        return Policy(::zod_memtrack_writer_batch(sink));
     }
 
-    static Policy stream(const zod_memlog_transport_sink &sink) ZOD_NOEXCEPT {
-        return Policy(::zod_memlog_writer_stream(sink));
+    static Policy stream(const zod_memtrack_transport_sink &sink) ZOD_NOEXCEPT {
+        return Policy(::zod_memtrack_writer_stream(sink));
     }
 
     Policy &max_events(u32 value) ZOD_NOEXCEPT {
@@ -779,7 +809,7 @@ public:
     }
 
     Policy &overflow(Overflow value) ZOD_NOEXCEPT {
-        this->m_policy.overflow = static_cast<zod_memlog_overflow>(value);
+        this->m_policy.overflow = static_cast<zod_memtrack_overflow>(value);
 
         return *this;
     }
@@ -791,144 +821,147 @@ public:
     }
 
     Policy &event_format(EventFormat value) ZOD_NOEXCEPT {
-        this->m_policy.event_format = static_cast<zod_memlog_event_format>(value);
+        this->m_policy.event_format = static_cast<zod_memtrack_event_format>(value);
 
         return *this;
     }
 
-    Policy &sink(const zod_memlog_transport_sink &value) ZOD_NOEXCEPT {
+    Policy &sink(const zod_memtrack_transport_sink &value) ZOD_NOEXCEPT {
         this->m_policy.sink = value;
 
         return *this;
     }
 
-    const zod_memlog_writer_policy &c_ref() const ZOD_NOEXCEPT { return this->m_policy; }
+    const zod_memtrack_writer_policy &c_ref() const ZOD_NOEXCEPT { return this->m_policy; }
 };
 
 class Writer {
 private:
-    zod_memlog_writer m_writer;
+    zod_memtrack_writer m_writer;
 public:
     Writer() ZOD_NOEXCEPT : m_writer() {}
 
-    MemLogResult init(const Policy &policy, void *scratch, size_t scratch_cap) ZOD_NOEXCEPT {
+    MemTrackResult init(const Policy &policy, void *scratch, size_t scratch_cap) ZOD_NOEXCEPT {
         return internal_base::wrap(
-            ::zod_memlog_writer_init(&this->m_writer, &policy.c_ref(), scratch, scratch_cap));
+            ::zod_memtrack_writer_init(&this->m_writer, &policy.c_ref(), scratch, scratch_cap));
     }
 
     template <size_t _size_>
-    MemLogResult init(const Policy &policy, Buffer<_size_> &scratch) ZOD_NOEXCEPT {
+    MemTrackResult init(const Policy &policy, Buffer<_size_> &scratch) ZOD_NOEXCEPT {
         return this->init(policy, scratch.data(), scratch.size());
     }
 
-    MemLogResult write_hello(u64 ticks_base, u64 utc_base_ns) ZOD_NOEXCEPT {
+    MemTrackResult write_hello(u64 ticks_base, u64 utc_base_ns) ZOD_NOEXCEPT {
         return internal_base::wrap(
-            ::zod_memlog_write_hello(&this->m_writer, ticks_base, utc_base_ns));
+            ::zod_memtrack_write_hello(&this->m_writer, ticks_base, utc_base_ns));
     }
 
-    MemLogResult write_file_name(u32 id, const char *text) ZOD_NOEXCEPT {
-        return internal_base::wrap(::zod_memlog_write_file_name(&this->m_writer, id, text));
+    MemTrackResult write_file_name(u32 id, const char *text) ZOD_NOEXCEPT {
+        return internal_base::wrap(::zod_memtrack_write_file_name(&this->m_writer, id, text));
     }
 
-    MemLogResult write_tag(u8 id, const char *text) ZOD_NOEXCEPT {
-        return internal_base::wrap(::zod_memlog_write_tag(&this->m_writer, id, text));
+    MemTrackResult write_tag(u8 id, const char *text) ZOD_NOEXCEPT {
+        return internal_base::wrap(::zod_memtrack_write_tag(&this->m_writer, id, text));
     }
 
-    MemLogResult write_thread(u32 index, const char *text) ZOD_NOEXCEPT {
-        return internal_base::wrap(::zod_memlog_write_thread(&this->m_writer, index, text));
+    MemTrackResult write_thread(u32 index, const char *text) ZOD_NOEXCEPT {
+        return internal_base::wrap(::zod_memtrack_write_thread(&this->m_writer, index, text));
     }
 
-    MemLogResult write_drop(u32 thread, u64 count, u64 time_ns) ZOD_NOEXCEPT {
+    MemTrackResult write_drop(u32 thread, u64 count, u64 time_ns) ZOD_NOEXCEPT {
         return internal_base::wrap(
-            ::zod_memlog_write_drop(&this->m_writer, thread, count, time_ns));
+            ::zod_memtrack_write_drop(&this->m_writer, thread, count, time_ns));
     }
 
-    MemLogResult write_events(const zod_mem_event *events, u32 count) ZOD_NOEXCEPT {
-        return internal_base::wrap(::zod_memlog_write_events(&this->m_writer, events, count));
+    MemTrackResult write_events(const zod_mem_event *events, u32 count) ZOD_NOEXCEPT {
+        return internal_base::wrap(::zod_memtrack_write_events(&this->m_writer, events, count));
     }
 
-    MemLogResult tick(u64 now_ns) ZOD_NOEXCEPT {
-        return internal_base::wrap(::zod_memlog_tick(&this->m_writer, now_ns));
+    MemTrackResult tick(u64 now_ns) ZOD_NOEXCEPT {
+        return internal_base::wrap(::zod_memtrack_tick(&this->m_writer, now_ns));
     }
 
-    MemLogResult flush() ZOD_NOEXCEPT {
-        return internal_base::wrap(::zod_memlog_flush(&this->m_writer));
+    MemTrackResult flush() ZOD_NOEXCEPT {
+        return internal_base::wrap(::zod_memtrack_flush(&this->m_writer));
     }
 
-    MemLogResult error() const ZOD_NOEXCEPT {
-        return internal_base::wrap(::zod_memlog_writer_error(&this->m_writer));
+    MemTrackResult error() const ZOD_NOEXCEPT {
+        return internal_base::wrap(::zod_memtrack_writer_error(&this->m_writer));
     }
 
-    u64 lost() const ZOD_NOEXCEPT { return ::zod_memlog_writer_lost(&this->m_writer); }
+    u64 lost() const ZOD_NOEXCEPT { return ::zod_memtrack_writer_lost(&this->m_writer); }
 };
 
 class Reader {
 private:
-    zod_memlog_reader m_reader;
+    zod_memtrack_reader m_reader;
 public:
     Reader() ZOD_NOEXCEPT : m_reader() {}
 
-    MemLogResult init(const zod_memlog_transport_source &source, void *storage,
-                      size_t storage_cap) ZOD_NOEXCEPT {
+    MemTrackResult init(const zod_memtrack_transport_source &source, void *storage,
+                        size_t storage_cap) ZOD_NOEXCEPT {
         return internal_base::wrap(
-            ::zod_memlog_reader_init(&this->m_reader, &source, storage, storage_cap));
+            ::zod_memtrack_reader_init(&this->m_reader, &source, storage, storage_cap));
     }
 
     template <size_t _size_>
-    MemLogResult init(const zod_memlog_transport_source &source,
-                      Buffer<_size_>                    &storage) ZOD_NOEXCEPT {
+    MemTrackResult init(const zod_memtrack_transport_source &source,
+                        Buffer<_size_>                      &storage) ZOD_NOEXCEPT {
         return this->init(source, storage.data(), storage.size());
     }
 
-    MemLogResult read_next(MemLogType &type, zod_memlog_msg &message) ZOD_NOEXCEPT {
-        zod_memlog_type   c_type = ZOD_MEMLOG_INVALID;
-        zod_memlog_result result = ::zod_memlog_next(&this->m_reader, &c_type, &message);
+    MemTrackResult read_next(MemTrackMsgType &type, zod_memtrack_msg &message) ZOD_NOEXCEPT {
+        zod_memtrack_msg_type c_type = ZOD_MEMTRACK_MSG_INVALID;
+        zod_memtrack_result   result = ::zod_memtrack_next(&this->m_reader, &c_type, &message);
 
-        if (result == ZOD_MEMLOG_OK) {
-            type = static_cast<MemLogType>(c_type);
+        if (result == ZOD_MEMTRACK_OK) {
+            type = static_cast<MemTrackMsgType>(c_type);
         }
 
         return internal_base::wrap(result);
     }
 
-    static MemLogResult event_at(const zod_memlog_rbatch &batch, u32 index,
-                                 zod_mem_event &out) ZOD_NOEXCEPT {
-        return internal_base::wrap(::zod_memlog_event_at(&batch, index, &out));
+    static MemTrackResult event_at(const zod_memtrack_rbatch &batch, u32 index,
+                                   zod_mem_event &out) ZOD_NOEXCEPT {
+        return internal_base::wrap(::zod_memtrack_event_at(&batch, index, &out));
     }
 
-    static MemLogResult events_begin(zod_memlog_event_iter   &iter,
-                                     const zod_memlog_rbatch &batch) ZOD_NOEXCEPT {
-        return internal_base::wrap(::zod_memlog_events_begin(&iter, &batch));
+    static MemTrackResult events_begin(zod_memtrack_event_iter   &iter,
+                                       const zod_memtrack_rbatch &batch) ZOD_NOEXCEPT {
+        return internal_base::wrap(::zod_memtrack_events_begin(&iter, &batch));
     }
 
-    static MemLogResult events_next(zod_memlog_event_iter &iter, zod_mem_event &out) ZOD_NOEXCEPT {
-        return internal_base::wrap(::zod_memlog_events_next(&iter, &out));
+    static MemTrackResult events_next(zod_memtrack_event_iter &iter,
+                                      zod_mem_event           &out) ZOD_NOEXCEPT {
+        return internal_base::wrap(::zod_memtrack_events_next(&iter, &out));
     }
 };
 
-inline const zod_memlog_hello &hello_of(MemLogType            type,
-                                        const zod_memlog_msg &message) ZOD_NOEXCEPT {
-    strict_assert(type == MemLogType::Hello);
+inline const zod_memtrack_hello &hello_of(MemTrackMsgType         type,
+                                          const zod_memtrack_msg &message) ZOD_NOEXCEPT {
+    strict_assert(type == MemTrackMsgType::Hello);
 
     return message.hello;
 }
 
-inline const zod_memlog_text &text_of(MemLogType type, const zod_memlog_msg &message) ZOD_NOEXCEPT {
-    strict_assert(type == MemLogType::FileName || type == MemLogType::Tag ||
-                  type == MemLogType::Thread);
+inline const zod_memtrack_text &text_of(MemTrackMsgType         type,
+                                        const zod_memtrack_msg &message) ZOD_NOEXCEPT {
+    strict_assert(type == MemTrackMsgType::FileName || type == MemTrackMsgType::Tag ||
+                  type == MemTrackMsgType::Thread);
 
     return message.text;
 }
 
-inline const zod_memlog_rbatch &events_of(MemLogType            type,
-                                          const zod_memlog_msg &message) ZOD_NOEXCEPT {
-    strict_assert(type == MemLogType::Event);
+inline const zod_memtrack_rbatch &events_of(MemTrackMsgType         type,
+                                            const zod_memtrack_msg &message) ZOD_NOEXCEPT {
+    strict_assert(type == MemTrackMsgType::Event);
 
     return message.rbatch;
 }
 
-inline const zod_memlog_drop &drop_of(MemLogType type, const zod_memlog_msg &message) ZOD_NOEXCEPT {
-    strict_assert(type == MemLogType::Drop);
+inline const zod_memtrack_drop &drop_of(MemTrackMsgType         type,
+                                        const zod_memtrack_msg &message) ZOD_NOEXCEPT {
+    strict_assert(type == MemTrackMsgType::Drop);
 
     return message.drop;
 }
@@ -943,14 +976,10 @@ inline const zod_memlog_drop &drop_of(MemLogType type, const zod_memlog_msg &mes
 namespace zod {
 namespace memtrack {
 
-using zod::memlog::MemLogResult;
-
-enum class MemTrackResult {
-    OK       = ZOD_MEMTRACK_OK,
-    ErrState = ZOD_MEMTRACK_ERR_STATE,
-    ErrMode  = ZOD_MEMTRACK_ERR_MODE,
-    ErrSys   = ZOD_MEMTRACK_ERR_SYS,
-    ErrArg   = ZOD_MEMTRACK_ERR_ARG
+enum class TargetState {
+    Closed = ZOD_MEMTRACK_TARGET_CLOSED,
+    Open   = ZOD_MEMTRACK_TARGET_OPEN,
+    Failed = ZOD_MEMTRACK_TARGET_FAILED,
 };
 
 class MemTrackConfig {
@@ -965,22 +994,61 @@ public:
         return *this;
     }
 
-    MemTrackConfig &log(const zod::memlog::Policy &policy, void *scratch,
-                        size_t scratch_cap) ZOD_NOEXCEPT {
-        this->m_cfg.log.policy      = &policy.c_ref();
-        this->m_cfg.log.scratch     = scratch;
-        this->m_cfg.log.scratch_cap = scratch_cap;
+    MemTrackConfig &min_size(unsigned int value) ZOD_NOEXCEPT {
+        this->m_cfg.min_size = value;
 
         return *this;
     }
 
-    template <size_t _size_>
-    MemTrackConfig &log(const zod::memlog::Policy   &policy,
-                        zod::memlog::Buffer<_size_> &scratch) ZOD_NOEXCEPT {
-        return this->log(policy, scratch.data(), scratch.size());
+    MemTrackConfig &sample_every(unsigned int value) ZOD_NOEXCEPT {
+        this->m_cfg.sample_every = value;
+
+        return *this;
     }
 
     const zod_memtrack_cfg &c_ref() const ZOD_NOEXCEPT { return this->m_cfg; }
+};
+
+class Target {
+private:
+    zod_memtrack_target m_target;
+public:
+    Target() ZOD_NOEXCEPT : m_target() {}
+
+    ~Target() { ::zod_memtrack_target_close(&this->m_target); }
+
+    Target(const Target &)            = delete;
+    Target &operator=(const Target &) = delete;
+
+    MemTrackResult open(const Policy &policy, void *scratch, size_t scratch_cap) ZOD_NOEXCEPT {
+        zod_memtrack_target_cfg cfg = zod_memtrack_target_cfg();
+
+        cfg.policy                  = &policy.c_ref();
+        cfg.scratch                 = scratch;
+        cfg.scratch_cap             = scratch_cap;
+
+        return static_cast<MemTrackResult>(::zod_memtrack_target_open(&this->m_target, &cfg));
+    }
+
+    template <size_t _size_>
+    MemTrackResult open(const Policy &policy, Buffer<_size_> &scratch) ZOD_NOEXCEPT {
+        return this->open(policy, scratch.data(), scratch.size());
+    }
+
+    MemTrackResult close() ZOD_NOEXCEPT {
+        return static_cast<MemTrackResult>(::zod_memtrack_target_close(&this->m_target));
+    }
+
+    TargetState state() const ZOD_NOEXCEPT {
+        return static_cast<TargetState>(::zod_memtrack_target_state_of(&this->m_target));
+    }
+
+    MemTrackResult error() const ZOD_NOEXCEPT {
+        return static_cast<MemTrackResult>(::zod_memtrack_target_error(&this->m_target));
+    }
+
+    zod_memtrack_target       &c_ref() ZOD_NOEXCEPT { return this->m_target; }
+    const zod_memtrack_target &c_ref() const ZOD_NOEXCEPT { return this->m_target; }
 };
 
 class MemTrack {
@@ -1003,12 +1071,12 @@ public:
         return static_cast<MemTrackResult>(::zod_memtrack_start(&cfg));
     }
 
-    static MemLogResult stop() ZOD_NOEXCEPT {
-        return static_cast<MemLogResult>(::zod_memtrack_stop());
+    static MemTrackResult stop() ZOD_NOEXCEPT {
+        return static_cast<MemTrackResult>(::zod_memtrack_stop());
     }
 
-    static MemLogResult pump(unsigned long long now_ns) ZOD_NOEXCEPT {
-        return static_cast<MemLogResult>(::zod_memtrack_pump(now_ns));
+    static MemTrackResult pump(unsigned long long now_ns) ZOD_NOEXCEPT {
+        return static_cast<MemTrackResult>(::zod_memtrack_pump(now_ns));
     }
 
     template <typename _callable_>
@@ -1018,6 +1086,165 @@ public:
 
     static zod_memtrack_stats stats() ZOD_NOEXCEPT { return ::zod_memtrack_stats_get(); }
 };
+}
+}
+
+#endif
+#ifndef ZOD_CPP_SYS_MEMTRACK_BUILDER_HPP
+#define ZOD_CPP_SYS_MEMTRACK_BUILDER_HPP
+
+namespace zod {
+namespace memtrack {
+
+enum class Mode { Frame = ZOD_MEMTRACK_MODE_FRAME, Live = ZOD_MEMTRACK_MODE_LIVE };
+
+enum class Resolve { Names = ZOD_MEMTRACK_RESOLVE_NAMES, Numeric = ZOD_MEMTRACK_RESOLVE_NUMERIC };
+
+enum class OutputState {
+    Closed     = ZOD_MEMTRACK_OUTPUT_CLOSED,
+    Connecting = ZOD_MEMTRACK_OUTPUT_CONNECTING,
+    Open       = ZOD_MEMTRACK_OUTPUT_OPEN,
+    Failed     = ZOD_MEMTRACK_OUTPUT_FAILED,
+};
+
+namespace internal_builder {
+
+template <typename _derived_, typename _target_>
+class Common {
+protected:
+    _target_ m_target;
+
+    Common() ZOD_NOEXCEPT : m_target() {}
+
+    Common(const Common &)            = delete;
+    Common &operator=(const Common &) = delete;
+
+    _derived_ &self() ZOD_NOEXCEPT { return static_cast<_derived_ &>(*this); }
+public:
+    _derived_ &mode(Mode value) ZOD_NOEXCEPT {
+        this->m_target.out.mode = static_cast<zod_memtrack_mode>(value);
+
+        return this->self();
+    }
+
+    _derived_ &format(EventFormat value) ZOD_NOEXCEPT {
+        this->m_target.out.format = static_cast<zod_memtrack_event_format>(value);
+
+        return this->self();
+    }
+
+    _derived_ &overflow(Overflow value) ZOD_NOEXCEPT {
+        this->m_target.out.overflow = static_cast<zod_memtrack_overflow>(value);
+
+        return this->self();
+    }
+
+    _derived_ &max_block_ns(unsigned long long value) ZOD_NOEXCEPT {
+        this->m_target.out.max_block_ns = value;
+
+        return this->self();
+    }
+
+    _target_       &c_ref() ZOD_NOEXCEPT { return this->m_target; }
+    const _target_ &c_ref() const ZOD_NOEXCEPT { return this->m_target; }
+};
+
+}
+
+class FileTarget : public internal_builder::Common<FileTarget, zod_memtrack_file_target> {
+public:
+    explicit FileTarget(const char *path) ZOD_NOEXCEPT {
+        ::zod_memtrack_builder_file(&this->m_target, path);
+    }
+
+    ~FileTarget() { this->close(); }
+
+    FileTarget &append() ZOD_NOEXCEPT {
+        this->m_target.file_mode = ZOD_FILE_APPEND;
+
+        return *this;
+    }
+
+    MemTrackResult open() ZOD_NOEXCEPT {
+        return static_cast<MemTrackResult>(::zod_memtrack_file_open(&this->m_target));
+    }
+
+    MemTrackResult close() ZOD_NOEXCEPT {
+        return static_cast<MemTrackResult>(::zod_memtrack_file_close(&this->m_target));
+    }
+
+    OutputState state() const ZOD_NOEXCEPT {
+        return static_cast<OutputState>(::zod_memtrack_file_state(&this->m_target));
+    }
+};
+
+class RamTarget : public internal_builder::Common<RamTarget, zod_memtrack_ram_target> {
+public:
+    RamTarget(void *buffer, size_t capacity) ZOD_NOEXCEPT {
+        ::zod_memtrack_builder_ram(&this->m_target, buffer, capacity);
+    }
+
+    ~RamTarget() { this->close(); }
+
+    MemTrackResult open() ZOD_NOEXCEPT {
+        return static_cast<MemTrackResult>(::zod_memtrack_ram_open(&this->m_target));
+    }
+
+    MemTrackResult close() ZOD_NOEXCEPT {
+        return static_cast<MemTrackResult>(::zod_memtrack_ram_close(&this->m_target));
+    }
+
+    OutputState state() const ZOD_NOEXCEPT {
+        return static_cast<OutputState>(::zod_memtrack_ram_state(&this->m_target));
+    }
+
+    size_t size() const ZOD_NOEXCEPT { return ::zod_memtrack_ram_size(&this->m_target); }
+};
+
+class SocketTarget : public internal_builder::Common<SocketTarget, zod_memtrack_net_target> {
+public:
+    SocketTarget(const char *host, unsigned short port) ZOD_NOEXCEPT {
+        ::zod_memtrack_builder_net(&this->m_target, host, port);
+    }
+
+    ~SocketTarget() { this->close(); }
+
+    SocketTarget &host(const char *value, unsigned short port) ZOD_NOEXCEPT {
+        this->m_target.host = value;
+        this->m_target.port = port;
+
+        return *this;
+    }
+
+    SocketTarget &resolve(Resolve value) ZOD_NOEXCEPT {
+        this->m_target.resolve = static_cast<zod_memtrack_resolve>(value);
+
+        return *this;
+    }
+
+    SocketTarget &connect_timeout_ns(unsigned long long value) ZOD_NOEXCEPT {
+        this->m_target.connect_timeout_ns = value;
+
+        return *this;
+    }
+
+    MemTrackResult open() ZOD_NOEXCEPT {
+        return static_cast<MemTrackResult>(::zod_memtrack_net_open(&this->m_target));
+    }
+
+    MemTrackResult poll() ZOD_NOEXCEPT {
+        return static_cast<MemTrackResult>(::zod_memtrack_net_poll(&this->m_target));
+    }
+
+    MemTrackResult close() ZOD_NOEXCEPT {
+        return static_cast<MemTrackResult>(::zod_memtrack_net_close(&this->m_target));
+    }
+
+    OutputState state() const ZOD_NOEXCEPT {
+        return static_cast<OutputState>(::zod_memtrack_net_state(&this->m_target));
+    }
+};
+
 }
 }
 
@@ -1033,6 +1260,7 @@ enum class Result {
     ErrArg    = ZOD_ARG_ERR_ARG,
     ErrSyntax = ZOD_ARG_ERR_SYNTAX,
     ErrLimit  = ZOD_ARG_ERR_LIMIT,
+    ErrSize   = ZOD_ARG_ERR_SIZE,
 };
 
 class Args {
@@ -1057,6 +1285,10 @@ public:
         return static_cast<Result>(::zod_arg_parse_from_argv(&m_arg, argc, argv));
     }
 
+    Result rest(unsigned first, char *out, size_t cap) const ZOD_NOEXCEPT {
+        return static_cast<Result>(::zod_arg_rest(&m_arg, first, out, cap));
+    }
+
     unsigned count() const ZOD_NOEXCEPT { return ::zod_arg_count(&m_arg); }
 
     const char *at(unsigned index) const ZOD_NOEXCEPT { return ::zod_arg_at(&m_arg, index); }
@@ -1068,6 +1300,129 @@ public:
 
 }
 }
+
+#endif
+#ifndef ZOD_CPP_SYS_CMD_HPP
+#define ZOD_CPP_SYS_CMD_HPP
+
+namespace zod {
+namespace cmd {
+
+enum class Result {
+    Ok         = ZOD_CMD_OK,
+    ErrArg     = ZOD_CMD_ERR_ARG,
+    ErrName    = ZOD_CMD_ERR_NAME,
+    ErrExists  = ZOD_CMD_ERR_EXISTS,
+    ErrFull    = ZOD_CMD_ERR_FULL,
+    ErrLong    = ZOD_CMD_ERR_LONG,
+    ErrSyntax  = ZOD_CMD_ERR_SYNTAX,
+    ErrLimit   = ZOD_CMD_ERR_LIMIT,
+    ErrUnknown = ZOD_CMD_ERR_UNKNOWN
+};
+
+class CommandArgs {
+private:
+    zod_cmd_args m_args;
+public:
+    CommandArgs() ZOD_NOEXCEPT : m_args() { ::zod_arg_clear(&this->m_args.tokens); }
+
+    CommandArgs(const CommandArgs &)            = delete;
+    CommandArgs &operator=(const CommandArgs &) = delete;
+
+    Result parse(const char *text) ZOD_NOEXCEPT {
+        return static_cast<Result>(::zod_cmd_args_parse(&this->m_args, text));
+    }
+
+    Result parse_argv(int argc, const char *const *argv) ZOD_NOEXCEPT {
+        return static_cast<Result>(::zod_cmd_args_parse_argv(&this->m_args, argc, argv));
+    }
+
+    Result rest(unsigned first, char *out, size_t cap) const ZOD_NOEXCEPT {
+        return static_cast<Result>(::zod_cmd_args_rest(&this->m_args, first, out, cap));
+    }
+
+    unsigned    count() const ZOD_NOEXCEPT { return ::zod_cmd_args_count(&this->m_args); }
+    const char *at(unsigned index) const ZOD_NOEXCEPT {
+        return ::zod_cmd_args_at(&this->m_args, index);
+    }
+    const char *operator[](unsigned index) const ZOD_NOEXCEPT { return this->at(index); }
+
+    zod_cmd_args       *c_type() ZOD_NOEXCEPT { return &this->m_args; }
+    const zod_cmd_args *c_type() const ZOD_NOEXCEPT { return &this->m_args; }
+};
+
+static_assert(sizeof(CommandArgs) == sizeof(zod_cmd_args), "Command::call casts between them");
+
+class Command {
+private:
+    zod_cmd m_cmd;
+public:
+    Command(const char *name, const char *description, const char *help) ZOD_NOEXCEPT : m_cmd() {
+        ::zod_cmd_init(&this->m_cmd, name, description, help, &Command::call, this);
+    }
+
+    Command(const Command &)            = delete;
+    Command &operator=(const Command &) = delete;
+
+    virtual ~Command() {}
+
+    virtual void execute(const CommandArgs &args) = 0;
+
+    const char *name() const ZOD_NOEXCEPT { return this->m_cmd.node.name; }
+    const char *description() const ZOD_NOEXCEPT { return this->m_cmd.description; }
+    const char *help() const ZOD_NOEXCEPT { return this->m_cmd.help; }
+
+    const zod_cmd &c_ref() const ZOD_NOEXCEPT { return this->m_cmd; }
+private:
+    static void call(const zod_cmd_args *args, void *ctx) {
+        static_cast<Command *>(ctx)->execute(*reinterpret_cast<const CommandArgs *>(args));
+    }
+};
+
+class Registry {
+public:
+    Registry() = delete;
+
+    static Result boot_error(const char **name = 0) ZOD_NOEXCEPT {
+        return static_cast<Result>(::zod_cmd_boot_error(name));
+    }
+
+    static const zod_cmd *find(const char *name) ZOD_NOEXCEPT { return ::zod_cmd_find(name); }
+
+    static unsigned count() ZOD_NOEXCEPT {
+        return ::zod_cmd_store_count(::zod_cmd_store_default());
+    }
+
+    static Result run(const CommandArgs &line) ZOD_NOEXCEPT {
+        return static_cast<Result>(::zod_cmd_run(line.c_type()));
+    }
+
+    template <typename _callable_>
+    static void each(_callable_ &fn) {
+        ::zod_cmd_each(&Registry::call<_callable_>, &fn);
+    }
+
+    static void reset() ZOD_NOEXCEPT { ::zod_cmd_store_reset(::zod_cmd_store_default()); }
+private:
+    template <typename _callable_>
+    static void call(zod_cmd *cmd, void *ctx) {
+        (*static_cast<_callable_ *>(ctx))(*cmd);
+    }
+};
+
+}
+}
+
+#define ZOD_CMD(_ident_, _description_, _help_)                                         \
+    namespace {                                                                         \
+    class _ident_##_cmd_class : public ::zod::cmd::Command {                            \
+    public:                                                                             \
+        _ident_##_cmd_class() : ::zod::cmd::Command(#_ident_, _description_, _help_) {} \
+        void execute(const ::zod::cmd::CommandArgs &args) override;                     \
+    };                                                                                  \
+    _ident_##_cmd_class _ident_##_cmd_instance;                                         \
+    }                                                                                   \
+    void _ident_##_cmd_class::execute(ZOD_CMD_UNUSED_ const ::zod::cmd::CommandArgs &args)
 
 #endif
 #ifndef ZOD_SYS_COLLECTION_HPP
@@ -1498,6 +1853,8 @@ public:
     const zod_hash_table_internal *c_type() const ZOD_NOEXCEPT { return &m_table; }
 
     constexpr size_t capacity() const { return _capacity_; }
+    constexpr size_t mem_allocated() const { return sizeof(zod_hash_table_internal); }
+    size_t           mem_used() const ZOD_NOEXCEPT { return zod_hash_table_mem_used(&m_table); }
     size_t           count() const ZOD_NOEXCEPT { return zod_hash_table_count(&m_table); }
     bool             empty() const ZOD_NOEXCEPT { return count() == 0; }
     bool             full() const ZOD_NOEXCEPT { return count() == _capacity_; }
@@ -1633,6 +1990,102 @@ auto ZOD_RING_BUFFER_TPL_CLS::c_type() const ZOD_NOEXCEPT -> const zod_ring_buff
 
 #undef ZOD_RING_BUFFER_TPL
 #undef ZOD_RING_BUFFER_TPL_CLS
+}
+}
+
+#endif
+#ifndef ZOD_CPP_SYS_SINGLY_LINKED_LIST_HPP
+#define ZOD_CPP_SYS_SINGLY_LINKED_LIST_HPP
+
+#include <type_traits>
+
+namespace zod {
+namespace collection {
+
+template <typename _type_>
+class SinglyLinkedList {
+private:
+    ZOD_SINGLY_LINKED_LIST_DEF(internal, _type_);
+    zod_singly_linked_list_internal m_list = zod_singly_linked_list_internal();
+public:
+    using Node = zod_singly_linked_list_node_internal;
+
+    template <typename _node_>
+    class IteratorT {
+    private:
+        _node_ *m_node;
+    public:
+        explicit IteratorT(_node_ *node) ZOD_NOEXCEPT : m_node(node) {}
+
+        auto operator*() const ZOD_NOEXCEPT->decltype((m_node->data)) { return m_node->data; }
+
+        IteratorT &operator++() ZOD_NOEXCEPT {
+            m_node = m_node->next;
+            return *this;
+        }
+
+        bool operator!=(const IteratorT &other) const ZOD_NOEXCEPT {
+            return m_node != other.m_node;
+        }
+        bool operator==(const IteratorT &other) const ZOD_NOEXCEPT {
+            return m_node == other.m_node;
+        }
+    };
+
+    using Iterator                                        = IteratorT<Node>;
+    using ConstIterator                                   = IteratorT<const Node>;
+
+    SinglyLinkedList()                                    = default;
+
+    SinglyLinkedList(const SinglyLinkedList &)            = delete;
+    SinglyLinkedList &operator=(const SinglyLinkedList &) = delete;
+
+    const zod_singly_linked_list_internal *c_type() const ZOD_NOEXCEPT { return &m_list; }
+
+    size_t num() const ZOD_NOEXCEPT { return zod_singly_linked_list_num(&m_list); }
+    size_t mem_used() const ZOD_NOEXCEPT { return zod_singly_linked_list_mem_used(&m_list); }
+    size_t mem_allocated() const ZOD_NOEXCEPT {
+        return zod_singly_linked_list_mem_allocated(&m_list);
+    }
+    bool empty() const ZOD_NOEXCEPT { return zod_singly_linked_list_empty(&m_list); }
+    void clear() ZOD_NOEXCEPT { zod_singly_linked_list_clear(&m_list); }
+
+    void push_front(Node &node) ZOD_NOEXCEPT { zod_singly_linked_list_push_front(&m_list, &node); }
+    void push_back(Node &node) ZOD_NOEXCEPT { zod_singly_linked_list_push_back(&m_list, &node); }
+
+    bool remove(Node &node) ZOD_NOEXCEPT {
+        return zod_singly_linked_list_remove(&m_list, &node) == ZOD_SINGLY_LINKED_LIST_OK;
+    }
+
+    Node       *front() ZOD_NOEXCEPT { return m_list.head; }
+    const Node *front() const ZOD_NOEXCEPT { return m_list.head; }
+    Node       *back() ZOD_NOEXCEPT { return m_list.tail; }
+    const Node *back() const ZOD_NOEXCEPT { return m_list.tail; }
+
+    Node *at(size_t idx) ZOD_NOEXCEPT {
+        return static_cast<Node *>(zod_singly_linked_list_at(&m_list, idx));
+    }
+    const Node *at(size_t idx) const ZOD_NOEXCEPT {
+        return static_cast<const Node *>(zod_singly_linked_list_at(&m_list, idx));
+    }
+
+    template <typename _pred_>
+    Node *find_if(_pred_ pred) {
+        for (Node *node = m_list.head; node; node = node->next) {
+            if (pred(node->data)) {
+                return node;
+            }
+        }
+
+        return nullptr;
+    }
+
+    Iterator      begin() ZOD_NOEXCEPT { return Iterator(m_list.head); }
+    Iterator      end() ZOD_NOEXCEPT { return Iterator(nullptr); }
+    ConstIterator begin() const ZOD_NOEXCEPT { return ConstIterator(m_list.head); }
+    ConstIterator end() const ZOD_NOEXCEPT { return ConstIterator(nullptr); }
+};
+
 }
 }
 
@@ -2137,6 +2590,7 @@ enum class ConfigKind {
     Ini = ZOD_CONFIG_FILE_INI,
     Scf = ZOD_CONFIG_FILE_SCF,
     Zcf = ZOD_CONFIG_FILE_ZCF,
+    Cfg = ZOD_CONFIG_FILE_CFG,
 };
 
 enum class ConfigResult {
@@ -2289,6 +2743,108 @@ inline ConfigResult load(ConfigKind kind, const char *path, ConfigFileHandler &h
     return static_cast<ConfigResult>(
         ::zod_config_file_load(static_cast<zod_config_file_kind>(kind), path, &sink, out_line));
 }
+
+}
+}
+
+#endif
+#ifndef ZOD_CPP_SYS_CONFIG_WRITER_HPP
+#define ZOD_CPP_SYS_CONFIG_WRITER_HPP
+
+#include <stddef.h>
+
+namespace zod {
+namespace config {
+
+typedef zod_config_write_fn WriteFn;
+
+enum class ValueQuote {
+    Auto   = 0,
+    Always = 1,
+};
+
+class Sink {
+public:
+    virtual ~Sink() {}
+
+    virtual ConfigResult write(const char *text, size_t len) = 0;
+};
+
+namespace internal_override {
+
+inline zod_config_file_result write_to_sink(void *output, const char *text, size_t len) {
+    return static_cast<zod_config_file_result>(static_cast<Sink *>(output)->write(text, len));
+}
+
+}
+
+class Writer {
+public:
+    Writer(ConfigKind kind, Sink &sink) ZOD_NOEXCEPT {
+        ::zod_config_writer_init(&this->m_writer, static_cast<zod_config_file_kind>(kind),
+                                 internal_override::write_to_sink, &sink);
+    }
+
+    Writer(ConfigKind kind, WriteFn write, void *output) ZOD_NOEXCEPT {
+        ::zod_config_writer_init(&this->m_writer, static_cast<zod_config_file_kind>(kind), write,
+                                 output);
+    }
+
+    Writer(const Writer &)            = delete;
+    Writer &operator=(const Writer &) = delete;
+
+    ConfigResult begin_group(const char *name, const char *kind = 0,
+                             const char *comment = 0) ZOD_NOEXCEPT {
+        return static_cast<ConfigResult>(
+            ::zod_config_write_begin_group(&this->m_writer, kind, name, comment));
+    }
+
+    ConfigResult entry(const char *key, const char *value, const char *verb = 0,
+                       ValueQuote quote = ValueQuote::Auto, const char *comment = 0) ZOD_NOEXCEPT {
+        return static_cast<ConfigResult>(::zod_config_write_entry(
+            &this->m_writer, verb, key, value, quote == ValueQuote::Always ? 1 : 0, comment));
+    }
+
+    ConfigResult end_group(const char *comment = 0) ZOD_NOEXCEPT {
+        return static_cast<ConfigResult>(::zod_config_write_end_group(&this->m_writer, comment));
+    }
+
+    ConfigResult finish() ZOD_NOEXCEPT {
+        return static_cast<ConfigResult>(::zod_config_write_finish(&this->m_writer));
+    }
+
+    void set_max_line(size_t max_line) ZOD_NOEXCEPT {
+        ::zod_config_writer_set_max_line(&this->m_writer, max_line);
+    }
+
+    bool ok() const ZOD_NOEXCEPT {
+        return ::zod_config_writer_status(&this->m_writer) == ZOD_CONFIG_FILE_OK;
+    }
+private:
+    zod_config_writer m_writer;
+};
+
+class Group {
+public:
+    Group(Writer &writer, const char *name, const char *kind = 0,
+          const char *comment = 0) ZOD_NOEXCEPT
+        : m_writer(writer),
+          m_result(writer.begin_group(name, kind, comment)) {}
+
+    ~Group() {
+        if (this->m_result == ConfigResult::OK) {
+            this->m_writer.end_group();
+        }
+    }
+
+    Group(const Group &)            = delete;
+    Group &operator=(const Group &) = delete;
+
+    ConfigResult result() const ZOD_NOEXCEPT { return this->m_result; }
+private:
+    Writer      &m_writer;
+    ConfigResult m_result;
+};
 
 }
 }

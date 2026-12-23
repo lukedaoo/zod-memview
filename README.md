@@ -89,7 +89,7 @@ Tracks its own allocations and sends them to `example-server`. It uses corelib o
 client {
     host 127.0.0.1
     port 7792
-    interval_ms 5000     // one batch per interval
+    interval_ms 5000     // events are sent once per interval
     max_events 1024      // per thread per interval, a power of two. The rest is dropped
     min_size 0           // ignore allocations below this many bytes
     sample_every 1       // keep 1 block in N
@@ -99,10 +99,10 @@ client {
 
 - Start `example-server` first. Without it the client prints `cannot connect` and exits 1.
 - `--name` is the thread name on the client's event lines (`t=<name>`), so you can tell clients apart.
-- Nothing is sent between intervals. One batch goes out per `interval_ms`.
+- Nothing is sent between intervals. At each `interval_ms` everything waiting goes out, in batches of up to 8 events.
 - At most `max_events` events per thread per interval. The rest are dropped, and the server prints a `DROP` line with the count.
 - A slow server never blocks the client. A full socket drops the batch and counts it.
-- Stops on Ctrl-C or after `run_seconds`, then waits for the last bytes to be sent. The server sees `CLOSED`.
+- Stops on Ctrl-C or after `run_seconds`, then sends the last events. The server sees `CLOSED`.
 
 Memtrack is one per process, so three clients are three processes:
 

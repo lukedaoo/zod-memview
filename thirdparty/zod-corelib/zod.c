@@ -9,1893 +9,6 @@
 #endif
 #include "zod.h"
 
-#include <stddef.h>
-#include <string.h>
-
-#ifndef ZOD_MEMLOG_PACKED_H
-#define ZOD_MEMLOG_PACKED_H
-
-#include <stddef.h>
-
-zod_memlog_result zod_memlog_packed_encode(const zod_memlog_wbatch *batch, void *out, size_t cap,
-                                           size_t *out_len);
-
-size_t zod_memlog_packed_append(unsigned char *out, zod_memlog_packed_state *state,
-                                const zod_mem_event *event);
-
-zod_memlog_result zod_memlog_packed_count(const unsigned char *body, size_t len, _4byte *count);
-
-void zod_memlog_packed_begin(zod_memlog_event_iter *iter);
-
-zod_memlog_result zod_memlog_packed_next(zod_memlog_event_iter *iter, zod_mem_event *out);
-
-#endif
-
-typedef char event_fields_fill_the_record
-    [(8 * 5 + 4 * 3 + 2 + 3 + ZOD_MEMLOG_PAD_SIZE + 4) == ZOD_MEMLOG_EVENT_SIZE ? 1 : -1];
-
-#ifndef ZOD_MEMLOG_EVENT_COPY
-    #if defined(_WIN32) || (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
-        #define ZOD_MEMLOG_EVENT_COPY 1
-    #else
-        #define ZOD_MEMLOG_EVENT_COPY 0
-    #endif
-#endif
-
-typedef char event_struct_is_the_wire_layout
-    [(sizeof(zod_mem_event) == ZOD_MEMLOG_EVENT_SIZE && offsetof(zod_mem_event, file) == 32 &&
-      offsetof(zod_mem_event, size) == 40 && offsetof(zod_mem_event, align) == 52 &&
-      offsetof(zod_mem_event, pad_) == 57 && offsetof(zod_mem_event, thread) == 60)
-         ? 1
-         : -1];
-
-size_t zod_memlog_encode_header(const zod_memlog_header *header, void *out, size_t cap) {
-    zod_bytes_writer writer = zod_bytes_writer_of(out, cap);
-
-    if (cap < ZOD_MEMLOG_HEADER_SIZE) {
-        return 0;
-    }
-
-    zod_bytes_put_u8(&writer, header->type);
-    zod_bytes_put_u8(&writer, header->flags);
-    zod_bytes_put_u32(&writer, header->length);
-
-    return writer.len;
-}
-
-zod_memlog_result zod_memlog_decode_header(const void *in, size_t len, zod_memlog_header *header) {
-    zod_bytes_reader  reader = zod_bytes_reader_of(in, len);
-    zod_memlog_header got;
-
-    got.type   = (_1byte)zod_bytes_get_u8(&reader);
-    got.flags  = (_1byte)zod_bytes_get_u8(&reader);
-    got.length = (_4byte)zod_bytes_get_u32(&reader);
-
-    if (reader.underflow) {
-        return ZOD_MEMLOG_ERR_TRUNC;
-    }
-    if (got.length > ZOD_MEMLOG_MAX_PAYLOAD) {
-        return ZOD_MEMLOG_ERR_FORMAT;
-    }
-
-    *header = got;
-
-    return ZOD_MEMLOG_OK;
-}
-
-static void put_event_fields(zod_bytes_writer *writer, const zod_mem_event *event) {
-    zod_bytes_put_u64(writer, event->time_ns);
-    zod_bytes_put_u64(writer, event->ptr);
-    zod_bytes_put_u64(writer, event->old_ptr);
-    zod_bytes_put_u64(writer, event->policy);
-    zod_bytes_put_u64(writer, event->file);
-    zod_bytes_put_u32(writer, event->size);
-    zod_bytes_put_u32(writer, event->old_size);
-    zod_bytes_put_u32(writer, event->line);
-    zod_bytes_put_u16(writer, event->align);
-    zod_bytes_put_u8(writer, event->op);
-    zod_bytes_put_u8(writer, event->tag);
-    zod_bytes_put_u8(writer, event->reason);
-    zod_bytes_put(writer, 0, ZOD_MEMLOG_PAD_SIZE);
-    zod_bytes_put_u32(writer, event->thread);
-}
-
-static void put_event(zod_bytes_writer *writer, const zod_mem_event *event) {
-    unsigned char *at;
-
-    if (!ZOD_MEMLOG_EVENT_COPY) {
-        put_event_fields(writer, event);
-        return;
-    }
-    if (writer->overflow || writer->cap - writer->len < ZOD_MEMLOG_EVENT_SIZE) {
-        writer->overflow = 1;
-        return;
-    }
-
-    at = writer->p + writer->len;
-    memcpy(at, event, ZOD_MEMLOG_EVENT_SIZE);
-    memset(at + offsetof(zod_mem_event, pad_), 0, ZOD_MEMLOG_PAD_SIZE);
-    writer->len += ZOD_MEMLOG_EVENT_SIZE;
-}
-
-static void get_event_fields(zod_bytes_reader *reader, zod_mem_event *event) {
-    memset(event, 0, sizeof(*event));
-
-    event->time_ns  = (_8byte)zod_bytes_get_u64(reader);
-    event->ptr      = (_8byte)zod_bytes_get_u64(reader);
-    event->old_ptr  = (_8byte)zod_bytes_get_u64(reader);
-    event->policy   = (_8byte)zod_bytes_get_u64(reader);
-    event->file     = (_8byte)zod_bytes_get_u64(reader);
-    event->size     = (_4byte)zod_bytes_get_u32(reader);
-    event->old_size = (_4byte)zod_bytes_get_u32(reader);
-    event->line     = (_4byte)zod_bytes_get_u32(reader);
-    event->align    = (_2byte)zod_bytes_get_u16(reader);
-    event->op       = (_1byte)zod_bytes_get_u8(reader);
-    event->tag      = (_1byte)zod_bytes_get_u8(reader);
-    event->reason   = (_1byte)zod_bytes_get_u8(reader);
-    (void)zod_bytes_get(reader, ZOD_MEMLOG_PAD_SIZE);
-    event->thread = (_4byte)zod_bytes_get_u32(reader);
-}
-
-static void get_event(zod_bytes_reader *reader, zod_mem_event *event) {
-    if (!ZOD_MEMLOG_EVENT_COPY) {
-        get_event_fields(reader, event);
-        return;
-    }
-    if (reader->underflow || reader->pos > reader->len ||
-        reader->len - reader->pos < ZOD_MEMLOG_EVENT_SIZE) {
-        reader->underflow = 1;
-        return;
-    }
-
-    memcpy(event, reader->p + reader->pos, ZOD_MEMLOG_EVENT_SIZE);
-    memset(event->pad_, 0, sizeof(event->pad_));
-    reader->pos += ZOD_MEMLOG_EVENT_SIZE;
-}
-
-static zod_memlog_result encode_hello(const zod_memlog_hello *hello, void *out, size_t cap,
-                                      size_t *out_len) {
-    zod_bytes_writer writer = zod_bytes_writer_of(out, cap);
-
-    if ((hello->version >> 8) != (ZOD_MEMLOG_VERSION >> 8) ||
-        hello->byte_order != ZOD_MEMLOG_LITTLE || hello->event_size != ZOD_MEMLOG_EVENT_SIZE) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (cap < ZOD_MEMLOG_HELLO_SIZE) {
-        return ZOD_MEMLOG_ERR_SPACE;
-    }
-
-    for (size_t i = 0; i < ZOD_MEMLOG_MAGIC_SIZE; i++) {
-        zod_bytes_put_u8(&writer, (_1byte)ZOD_MEMLOG_MAGIC[i]);
-    }
-    zod_bytes_put_u16(&writer, hello->version);
-    zod_bytes_put_u8(&writer, hello->byte_order);
-    zod_bytes_put_u8(&writer, hello->event_size);
-    zod_bytes_put_u64(&writer, hello->ticks_base);
-    zod_bytes_put_u64(&writer, hello->utc_base_ns);
-
-    *out_len = writer.len;
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result encode_text(const zod_memlog_text *text, size_t id_size, void *out,
-                                     size_t cap, size_t *out_len) {
-    zod_bytes_writer writer = zod_bytes_writer_of(out, cap);
-
-    if (text->length > ZOD_MEMLOG_MAX_TEXT || (!text->text && text->length)) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (id_size == ZOD_MEMLOG_TAG_ID_SIZE && text->id > ZOD_MEMLOG_TAG_ID_MAX) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (cap < id_size + text->length) {
-        return ZOD_MEMLOG_ERR_SPACE;
-    }
-
-    zod_bytes_put(&writer, text->id, id_size);
-    zod_bytes_put_bytes(&writer, text->text, text->length);
-
-    *out_len = writer.len;
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result encode_policy(const zod_memlog_policy_text *policy, void *out, size_t cap,
-                                       size_t *out_len) {
-    zod_bytes_writer writer = zod_bytes_writer_of(out, cap);
-
-    if (policy->length > ZOD_MEMLOG_MAX_TEXT || (!policy->text && policy->length)) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (cap < ZOD_MEMLOG_POLICY_HEAD_SIZE + policy->length) {
-        return ZOD_MEMLOG_ERR_SPACE;
-    }
-
-    zod_bytes_put_u32(&writer, policy->id);
-    zod_bytes_put_u8(&writer, policy->kind);
-    zod_bytes_put_bytes(&writer, policy->text, policy->length);
-
-    *out_len = writer.len;
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result encode_drop(const zod_memlog_drop *drop, void *out, size_t cap,
-                                     size_t *out_len) {
-    zod_bytes_writer writer = zod_bytes_writer_of(out, cap);
-
-    if (cap < ZOD_MEMLOG_DROP_SIZE) {
-        return ZOD_MEMLOG_ERR_SPACE;
-    }
-
-    zod_bytes_put_u32(&writer, drop->thread);
-    zod_bytes_put_u64(&writer, drop->count);
-    zod_bytes_put_u64(&writer, drop->time_ns);
-
-    *out_len = writer.len;
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result encode_events(const zod_memlog_wbatch *batch, void *out, size_t cap,
-                                       size_t *out_len) {
-    zod_bytes_writer writer = zod_bytes_writer_of(out, cap);
-
-    if ((batch->count > 0 && !batch->events) || batch->count > ZOD_MEMLOG_MAX_BATCH) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (cap < ZOD_MEMLOG_COUNT_SIZE + (size_t)batch->count * ZOD_MEMLOG_EVENT_SIZE) {
-        return ZOD_MEMLOG_ERR_SPACE;
-    }
-
-    zod_bytes_put(&writer, batch->count, ZOD_MEMLOG_COUNT_SIZE);
-    for (_4byte i = 0; i < batch->count; i++) {
-        put_event(&writer, &batch->events[i]);
-    }
-
-    *out_len = writer.len;
-
-    return ZOD_MEMLOG_OK;
-}
-
-zod_memlog_result zod_memlog_encode_message(zod_memlog_type type, const zod_memlog_msg *msg,
-                                            void *out, size_t cap, size_t *out_len) {
-    size_t            encoded_len = 0;
-    zod_memlog_result result      = ZOD_MEMLOG_ERR_ARG;
-
-    if (out_len) {
-        *out_len = 0;
-    }
-    if (!msg || !out) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    switch (type) {
-        case ZOD_MEMLOG_HELLO:
-            result = encode_hello(&msg->hello, out, cap, &encoded_len);
-            break;
-        case ZOD_MEMLOG_FILE_NAME:
-            result = encode_text(&msg->text, ZOD_MEMLOG_FILE_NAME_ID_SIZE, out, cap, &encoded_len);
-            break;
-        case ZOD_MEMLOG_TAG:
-            result = encode_text(&msg->text, ZOD_MEMLOG_TAG_ID_SIZE, out, cap, &encoded_len);
-            break;
-        case ZOD_MEMLOG_THREAD:
-            result = encode_text(&msg->text, ZOD_MEMLOG_THREAD_ID_SIZE, out, cap, &encoded_len);
-            break;
-        case ZOD_MEMLOG_EVENT:
-            result = encode_events(&msg->wbatch, out, cap, &encoded_len);
-            break;
-        case ZOD_MEMLOG_EVENT_PACKED:
-            result = zod_memlog_packed_encode(&msg->wbatch, out, cap, &encoded_len);
-            break;
-        case ZOD_MEMLOG_POLICY:
-            result = encode_policy(&msg->policy, out, cap, &encoded_len);
-            break;
-        case ZOD_MEMLOG_DROP:
-            result = encode_drop(&msg->drop, out, cap, &encoded_len);
-            break;
-        default:
-            break;
-    }
-
-    if (result == ZOD_MEMLOG_OK && out_len) {
-        *out_len = encoded_len;
-    }
-
-    return result;
-}
-
-static zod_memlog_result decode_hello(const unsigned char *body, size_t len, zod_memlog_msg *msg) {
-    zod_bytes_reader reader = zod_bytes_reader_of(body, len);
-    unsigned char    magic[ZOD_MEMLOG_MAGIC_SIZE];
-    zod_memlog_hello h;
-
-    for (size_t i = 0; i < ZOD_MEMLOG_MAGIC_SIZE; i++) {
-        magic[i] = (unsigned char)zod_bytes_get_u8(&reader);
-    }
-    h.version     = (_2byte)zod_bytes_get_u16(&reader);
-    h.byte_order  = (_1byte)zod_bytes_get_u8(&reader);
-    h.event_size  = (_1byte)zod_bytes_get_u8(&reader);
-    h.ticks_base  = (_8byte)zod_bytes_get_u64(&reader);
-    h.utc_base_ns = (_8byte)zod_bytes_get_u64(&reader);
-
-    if (reader.underflow || memcmp(magic, ZOD_MEMLOG_MAGIC, ZOD_MEMLOG_MAGIC_SIZE) != 0 ||
-        (h.version >> 8) != (ZOD_MEMLOG_VERSION >> 8) || h.byte_order != ZOD_MEMLOG_LITTLE ||
-        h.event_size != ZOD_MEMLOG_EVENT_SIZE) {
-        return ZOD_MEMLOG_ERR_FORMAT;
-    }
-
-    msg->hello = h;
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result decode_text(const unsigned char *body, size_t len, size_t id_size,
-                                     zod_memlog_msg *msg) {
-    zod_bytes_reader reader = zod_bytes_reader_of(body, len);
-    zod_memlog_text  t;
-
-    if (len < id_size || len - id_size > ZOD_MEMLOG_MAX_TEXT) {
-        return ZOD_MEMLOG_ERR_FORMAT;
-    }
-
-    t.id      = (_4byte)zod_bytes_get(&reader, id_size);
-    t.text    = (const char *)body + id_size;
-    t.length  = len - id_size;
-
-    msg->text = t;
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result decode_policy(const unsigned char *body, size_t len, zod_memlog_msg *msg) {
-    zod_bytes_reader       reader = zod_bytes_reader_of(body, len);
-    zod_memlog_policy_text p;
-
-    if (len < ZOD_MEMLOG_POLICY_HEAD_SIZE ||
-        len - ZOD_MEMLOG_POLICY_HEAD_SIZE > ZOD_MEMLOG_MAX_TEXT) {
-        return ZOD_MEMLOG_ERR_FORMAT;
-    }
-
-    p.id        = (_4byte)zod_bytes_get_u32(&reader);
-    p.kind      = (_1byte)zod_bytes_get_u8(&reader);
-    p.text      = (const char *)body + ZOD_MEMLOG_POLICY_HEAD_SIZE;
-    p.length    = len - ZOD_MEMLOG_POLICY_HEAD_SIZE;
-
-    msg->policy = p;
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result decode_drop(const unsigned char *body, size_t len, zod_memlog_msg *msg) {
-    zod_bytes_reader reader = zod_bytes_reader_of(body, len);
-    zod_memlog_drop  d;
-
-    d.thread  = (_4byte)zod_bytes_get_u32(&reader);
-    d.count   = (_8byte)zod_bytes_get_u64(&reader);
-    d.time_ns = (_8byte)zod_bytes_get_u64(&reader);
-
-    if (reader.underflow) {
-        return ZOD_MEMLOG_ERR_FORMAT;
-    }
-
-    msg->drop = d;
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result events_count(const unsigned char *body, size_t len, _4byte *count) {
-    zod_bytes_reader reader = zod_bytes_reader_of(body, len);
-    _4byte           got;
-    size_t           rest;
-
-    if (len < ZOD_MEMLOG_COUNT_SIZE) {
-        return ZOD_MEMLOG_ERR_FORMAT;
-    }
-
-    got  = (_4byte)zod_bytes_get(&reader, ZOD_MEMLOG_COUNT_SIZE);
-    rest = len - ZOD_MEMLOG_COUNT_SIZE;
-
-    if (rest % ZOD_MEMLOG_EVENT_SIZE != 0 || rest / ZOD_MEMLOG_EVENT_SIZE != got) {
-        return ZOD_MEMLOG_ERR_FORMAT;
-    }
-
-    *count = got;
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result decode_events(const unsigned char *body, size_t len, zod_memlog_msg *msg) {
-    zod_memlog_rbatch rb;
-    zod_memlog_result result = events_count(body, len, &rb.count);
-
-    if (result != ZOD_MEMLOG_OK) {
-        return result;
-    }
-
-    rb.body     = body;
-    rb.body_len = len;
-    rb.packed   = 0;
-
-    msg->rbatch = rb;
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result decode_packed(const unsigned char *body, size_t len, zod_memlog_msg *msg) {
-    zod_memlog_rbatch rb;
-    zod_memlog_result result = zod_memlog_packed_count(body, len, &rb.count);
-
-    if (result != ZOD_MEMLOG_OK) {
-        return result;
-    }
-
-    rb.body     = body;
-    rb.body_len = len;
-    rb.packed   = 1;
-
-    msg->rbatch = rb;
-
-    return ZOD_MEMLOG_OK;
-}
-
-zod_memlog_result zod_memlog_decode_message(zod_memlog_type type, const void *body, size_t len,
-                                            zod_memlog_msg *msg) {
-    const unsigned char *bytes = (const unsigned char *)body;
-
-    if (!body || !msg) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    switch (type) {
-        case ZOD_MEMLOG_HELLO:
-            return decode_hello(bytes, len, msg);
-        case ZOD_MEMLOG_FILE_NAME:
-            return decode_text(bytes, len, ZOD_MEMLOG_FILE_NAME_ID_SIZE, msg);
-        case ZOD_MEMLOG_TAG:
-            return decode_text(bytes, len, ZOD_MEMLOG_TAG_ID_SIZE, msg);
-        case ZOD_MEMLOG_THREAD:
-            return decode_text(bytes, len, ZOD_MEMLOG_THREAD_ID_SIZE, msg);
-        case ZOD_MEMLOG_EVENT:
-            return decode_events(bytes, len, msg);
-        case ZOD_MEMLOG_EVENT_PACKED:
-            return decode_packed(bytes, len, msg);
-        case ZOD_MEMLOG_POLICY:
-            return decode_policy(bytes, len, msg);
-        case ZOD_MEMLOG_DROP:
-            return decode_drop(bytes, len, msg);
-        default:
-            return ZOD_MEMLOG_ERR_ARG;
-    }
-}
-
-static zod_memlog_result packed_event_at(const zod_memlog_rbatch *batch, _4byte index,
-                                         zod_mem_event *out) {
-    zod_memlog_event_iter iter;
-    zod_memlog_result     result = zod_memlog_events_begin(&iter, batch);
-
-    for (_4byte skipped = 0; result == ZOD_MEMLOG_OK && skipped <= index; skipped++) {
-        result = zod_memlog_events_next(&iter, out);
-    }
-
-    return result;
-}
-
-zod_memlog_result zod_memlog_event_at(const zod_memlog_rbatch *batch, _4byte index,
-                                      zod_mem_event *out) {
-    zod_bytes_reader reader;
-    size_t           offset;
-
-    if (!batch || !batch->body || !out || index >= batch->count) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    if (batch->packed) {
-        return packed_event_at(batch, index, out);
-    }
-
-    offset = ZOD_MEMLOG_COUNT_SIZE + (size_t)index * ZOD_MEMLOG_EVENT_SIZE;
-    if (offset > batch->body_len || batch->body_len - offset < ZOD_MEMLOG_EVENT_SIZE) {
-        return ZOD_MEMLOG_ERR_FORMAT;
-    }
-
-    reader     = zod_bytes_reader_of(batch->body, batch->body_len);
-    reader.pos = offset;
-    get_event(&reader, out);
-
-    return ZOD_MEMLOG_OK;
-}
-
-zod_memlog_result zod_memlog_events_begin(zod_memlog_event_iter   *iter,
-                                          const zod_memlog_rbatch *batch) {
-    if (!iter || !batch || !batch->body) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    iter->body      = (const unsigned char *)batch->body;
-    iter->body_len  = batch->body_len;
-    iter->remaining = batch->count;
-    iter->packed    = batch->packed;
-    iter->pos       = ZOD_MEMLOG_COUNT_SIZE;
-
-    if (iter->packed) {
-        zod_memlog_packed_begin(iter);
-    }
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result wide_next(zod_memlog_event_iter *iter, zod_mem_event *out) {
-    zod_bytes_reader reader;
-
-    if (iter->body_len - iter->pos < ZOD_MEMLOG_EVENT_SIZE) {
-        return ZOD_MEMLOG_ERR_FORMAT;
-    }
-
-    reader     = zod_bytes_reader_of(iter->body, iter->body_len);
-    reader.pos = iter->pos;
-    get_event(&reader, out);
-    iter->pos = reader.pos;
-
-    return ZOD_MEMLOG_OK;
-}
-
-zod_memlog_result zod_memlog_events_next(zod_memlog_event_iter *iter, zod_mem_event *out) {
-    zod_memlog_result result;
-
-    if (!iter || !out) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (iter->remaining == 0) {
-        return iter->pos == iter->body_len ? ZOD_MEMLOG_END : ZOD_MEMLOG_ERR_FORMAT;
-    }
-
-    result = iter->packed ? zod_memlog_packed_next(iter, out) : wide_next(iter, out);
-    if (result == ZOD_MEMLOG_OK) {
-        iter->remaining--;
-    }
-
-    return result;
-}
-
-#include <limits.h>
-#include <stddef.h>
-#include <stdint.h>
-#include <string.h>
-
-enum {
-    FLAG_OP_MASK     = 0x0F,
-    FLAG_HAS_OLD     = 0x10,
-    FLAG_HAS_REASON  = 0x20,
-    FLAG_NEW_THREAD  = 0x40,
-    FLAG_NEW_POLICY  = 0x80,
-    VARINT_MORE      = 0x80,
-    VARINT_BITS      = 7,
-    VARINT_PAYLOAD   = 0x7F,
-    VARINT_MAX_BYTES = 10,
-    VARINT_LAST_BYTE = 1,
-    WORD_BITS        = 63,
-};
-
-static void put_varint(zod_bytes_writer *writer, _8byte value) {
-    while (value >= VARINT_MORE) {
-        zod_bytes_put_u8(writer, (_8byte)((value & VARINT_PAYLOAD) | VARINT_MORE));
-        value >>= VARINT_BITS;
-    }
-    zod_bytes_put_u8(writer, value);
-}
-
-static _8byte zigzag(_8byte delta) { return (delta << 1) ^ (0 - (delta >> WORD_BITS)); }
-
-static _8byte unzigzag(_8byte coded) { return (coded >> 1) ^ (0 - (coded & 1)); }
-
-static void packed_put_event(zod_bytes_writer *writer, const zod_mem_event *event,
-                             zod_memlog_packed_state *state) {
-    _8byte flags = event->op;
-
-    flags |= (event->old_ptr || event->old_size) ? FLAG_HAS_OLD : 0;
-    flags |= event->reason ? FLAG_HAS_REASON : 0;
-    flags |= event->thread != state->thread ? FLAG_NEW_THREAD : 0;
-    flags |= event->policy != state->policy ? FLAG_NEW_POLICY : 0;
-
-    zod_bytes_put_u8(writer, flags);
-    put_varint(writer, zigzag(event->time_ns - state->time_ns));
-    put_varint(writer, event->ptr);
-    put_varint(writer, event->size);
-    put_varint(writer, event->file);
-    put_varint(writer, event->line);
-    put_varint(writer, event->align);
-    zod_bytes_put_u8(writer, event->tag);
-
-    if (flags & FLAG_NEW_THREAD) {
-        put_varint(writer, event->thread);
-    }
-    if (flags & FLAG_NEW_POLICY) {
-        zod_bytes_put_u64(writer, event->policy);
-    }
-    if (flags & FLAG_HAS_OLD) {
-        put_varint(writer, event->old_ptr);
-        put_varint(writer, event->old_size);
-    }
-    if (flags & FLAG_HAS_REASON) {
-        zod_bytes_put_u8(writer, event->reason);
-    }
-
-    state->time_ns = event->time_ns;
-    state->thread  = event->thread;
-    state->policy  = event->policy;
-}
-
-size_t zod_memlog_packed_append(unsigned char *out, zod_memlog_packed_state *state,
-                                const zod_mem_event *event) {
-    zod_bytes_writer writer = zod_bytes_writer_of(out, ZOD_MEMLOG_PACKED_EVENT_MAX);
-
-    packed_put_event(&writer, event, state);
-
-    return writer.len;
-}
-
-zod_memlog_result zod_memlog_packed_encode(const zod_memlog_wbatch *batch, void *out, size_t cap,
-                                           size_t *out_len) {
-    zod_bytes_writer        writer = zod_bytes_writer_of(out, cap);
-    zod_memlog_packed_state state  = { 0, 0, 0 };
-
-    if (batch->count > 0 && !batch->events) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    for (_4byte i = 0; i < batch->count; i++) {
-        if (batch->events[i].op > ZOD_MEMLOG_PACKED_MAX_OP) {
-            return ZOD_MEMLOG_ERR_ARG;
-        }
-    }
-
-    state.time_ns = batch->count > 0 ? batch->events[0].time_ns : 0;
-
-    zod_bytes_put(&writer, batch->count, ZOD_MEMLOG_COUNT_SIZE);
-    zod_bytes_put_u64(&writer, state.time_ns);
-    for (_4byte i = 0; i < batch->count; i++) {
-        packed_put_event(&writer, &batch->events[i], &state);
-    }
-
-    if (writer.overflow) {
-        return ZOD_MEMLOG_ERR_SPACE;
-    }
-    *out_len = writer.len;
-
-    return ZOD_MEMLOG_OK;
-}
-
-zod_memlog_result zod_memlog_packed_count(const unsigned char *body, size_t len, _4byte *count) {
-    zod_bytes_reader reader = zod_bytes_reader_of(body, len);
-    _4byte           got;
-
-    if (len < ZOD_MEMLOG_PACKED_HEAD_SIZE) {
-        return ZOD_MEMLOG_ERR_FORMAT;
-    }
-
-    got = (_4byte)zod_bytes_get(&reader, ZOD_MEMLOG_COUNT_SIZE);
-    if (got > (len - ZOD_MEMLOG_PACKED_HEAD_SIZE) / ZOD_MEMLOG_PACKED_EVENT_MIN) {
-        return ZOD_MEMLOG_ERR_FORMAT;
-    }
-
-    *count = got;
-
-    return ZOD_MEMLOG_OK;
-}
-
-void zod_memlog_packed_begin(zod_memlog_event_iter *iter) {
-    zod_bytes_reader reader = zod_bytes_reader_of(iter->body, iter->body_len);
-
-    reader.pos              = ZOD_MEMLOG_COUNT_SIZE;
-    iter->time_ns           = zod_bytes_get_u64(&reader);
-    iter->pos               = ZOD_MEMLOG_PACKED_HEAD_SIZE;
-    iter->policy            = 0;
-    iter->thread            = 0;
-}
-
-typedef struct cursor {
-    const unsigned char *at;
-    const unsigned char *end;
-} cursor;
-
-static int get_byte(cursor *cur, _8byte *out) {
-    if (cur->at >= cur->end) {
-        return 0;
-    }
-    *out = *cur->at++;
-
-    return 1;
-}
-
-static int get_varint_long(cursor *cur, _8byte first, _8byte *out) {
-    _8byte value = first & VARINT_PAYLOAD;
-
-    for (unsigned int index = 1; index < VARINT_MAX_BYTES; index++) {
-        _8byte byte;
-
-        if (!get_byte(cur, &byte)) {
-            return 0;
-        }
-        if (index == VARINT_MAX_BYTES - 1 && byte > VARINT_LAST_BYTE) {
-            return 0;
-        }
-
-        value |= (byte & VARINT_PAYLOAD) << (index * VARINT_BITS);
-        if (!(byte & VARINT_MORE)) {
-            *out = value;
-            return 1;
-        }
-    }
-
-    return 0;
-}
-
-static int get_varint(cursor *cur, _8byte *out) {
-    _8byte first;
-
-    if (!get_byte(cur, &first)) {
-        return 0;
-    }
-    if (!(first & VARINT_MORE)) {
-        *out = first;
-        return 1;
-    }
-
-    return get_varint_long(cur, first, out);
-}
-
-static int get_narrow(cursor *cur, _8byte limit, _8byte *out) {
-    return get_varint(cur, out) && *out <= limit;
-}
-
-static int get_policy(cursor *cur, _8byte *out) {
-    _8byte value = 0;
-
-    if (cur->end - cur->at < (ptrdiff_t)sizeof(value)) {
-        return 0;
-    }
-    for (unsigned int index = 0; index < sizeof(value); index++) {
-        value |= (_8byte)cur->at[index] << (index * CHAR_BIT);
-    }
-    cur->at += sizeof(value);
-    *out = value;
-
-    return 1;
-}
-
-static int get_optional(cursor *cur, zod_memlog_event_iter *iter, _8byte flags,
-                        zod_mem_event *event) {
-    _8byte value;
-
-    if (flags & FLAG_NEW_THREAD) {
-        if (!get_narrow(cur, UINT32_MAX, &value)) {
-            return 0;
-        }
-        iter->thread = (_4byte)value;
-    }
-    if ((flags & FLAG_NEW_POLICY) && !get_policy(cur, &iter->policy)) {
-        return 0;
-    }
-    if (flags & FLAG_HAS_OLD) {
-        if (!get_varint(cur, &event->old_ptr) || !get_narrow(cur, UINT32_MAX, &value)) {
-            return 0;
-        }
-        event->old_size = (_4byte)value;
-    }
-    if (flags & FLAG_HAS_REASON) {
-        if (!get_byte(cur, &value)) {
-            return 0;
-        }
-        event->reason = (_1byte)value;
-    }
-
-    return 1;
-}
-
-static int packed_get_event(cursor *cur, zod_memlog_event_iter *iter, zod_mem_event *event) {
-    _8byte flags;
-    _8byte value;
-
-    if (!get_byte(cur, &flags) || !get_varint(cur, &value)) {
-        return 0;
-    }
-    iter->time_ns += unzigzag(value);
-    event->time_ns = iter->time_ns;
-    event->op      = (_1byte)(flags & FLAG_OP_MASK);
-
-    if (!get_varint(cur, &event->ptr) || !get_narrow(cur, UINT32_MAX, &value)) {
-        return 0;
-    }
-    event->size = (_4byte)value;
-
-    if (!get_varint(cur, &event->file) || !get_narrow(cur, UINT32_MAX, &value)) {
-        return 0;
-    }
-    event->line = (_4byte)value;
-
-    if (!get_narrow(cur, UINT16_MAX, &value)) {
-        return 0;
-    }
-    event->align = (_2byte)value;
-
-    if (!get_byte(cur, &value)) {
-        return 0;
-    }
-    event->tag = (_1byte)value;
-
-    return get_optional(cur, iter, flags, event);
-}
-
-zod_memlog_result zod_memlog_packed_next(zod_memlog_event_iter *iter, zod_mem_event *out) {
-    cursor cur = { iter->body + iter->pos, iter->body + iter->body_len };
-    int    good;
-
-    out->old_ptr  = 0;
-    out->old_size = 0;
-    out->reason   = 0;
-    memset(out->pad_, 0, sizeof(out->pad_));
-
-    good      = packed_get_event(&cur, iter, out);
-    iter->pos = (size_t)(cur.at - iter->body);
-    if (!good) {
-        return ZOD_MEMLOG_ERR_FORMAT;
-    }
-
-    out->thread = iter->thread;
-    out->policy = iter->policy;
-
-    return ZOD_MEMLOG_OK;
-}
-
-#include <string.h>
-
-static zod_memlog_result reader_fail(zod_memlog_reader *reader, zod_memlog_result result) {
-    reader->error = result;
-
-    return result;
-}
-
-static bool is_known(unsigned type) {
-    return (type >= ZOD_MEMLOG_HELLO && type <= ZOD_MEMLOG_DROP) ||
-           type == ZOD_MEMLOG_EVENT_PACKED || type == ZOD_MEMLOG_POLICY;
-}
-
-static void drop_last_message(zod_memlog_reader *reader) {
-    if (reader->last_len == 0) {
-        return;
-    }
-
-    reader->start += reader->last_len;
-    reader->held_bytes -= reader->last_len;
-    reader->last_len = 0;
-
-    if (reader->held_bytes == 0) {
-        reader->start = 0;
-    }
-}
-
-static void compact_for(zod_memlog_reader *reader, size_t want) {
-    if (reader->start == 0 || reader->start + want <= reader->storage_cap) {
-        return;
-    }
-
-    memmove(reader->storage, reader->storage + reader->start, reader->held_bytes);
-    reader->start = 0;
-}
-
-static zod_memlog_result reader_fill(zod_memlog_reader *reader, size_t want) {
-    const zod_memlog_transport_source *source = &reader->source;
-
-    compact_for(reader, want);
-
-    while (reader->held_bytes < want) {
-        size_t            end = reader->start + reader->held_bytes;
-        size_t            got = 0;
-        zod_memlog_result result =
-            source->read(source->ctx, reader->storage + end, reader->storage_cap - end, &got);
-
-        reader->held_bytes += got;
-
-        if (result == ZOD_MEMLOG_OK) {
-            continue;
-        }
-        if (result == ZOD_MEMLOG_AGAIN) {
-            return ZOD_MEMLOG_AGAIN;
-        }
-        if (result == ZOD_MEMLOG_END) {
-            return reader->held_bytes == 0 ? ZOD_MEMLOG_END : ZOD_MEMLOG_ERR_TRUNC;
-        }
-
-        return ZOD_MEMLOG_ERR_IO;
-    }
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result reader_settle(zod_memlog_reader *reader, zod_memlog_result result) {
-    if (result == ZOD_MEMLOG_OK || result == ZOD_MEMLOG_AGAIN) {
-        return result;
-    }
-
-    return reader_fail(reader, result);
-}
-
-zod_memlog_result zod_memlog_reader_init(zod_memlog_reader                 *reader,
-                                         const zod_memlog_transport_source *source, void *storage,
-                                         size_t storage_cap) {
-    if (!reader || !source || !source->read || !storage ||
-        storage_cap < ZOD_MEMLOG_READER_BUF_MIN) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    memset(reader, 0, sizeof(*reader));
-    reader->source      = *source;
-    reader->storage     = (unsigned char *)storage;
-    reader->storage_cap = storage_cap;
-    reader->error       = ZOD_MEMLOG_OK;
-
-    return ZOD_MEMLOG_OK;
-}
-
-zod_memlog_result zod_memlog_next(zod_memlog_reader *reader, zod_memlog_type *type,
-                                  zod_memlog_msg *msg) {
-    if (!reader || !type || !msg) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (reader->error != ZOD_MEMLOG_OK) {
-        return reader->error;
-    }
-
-    drop_last_message(reader);
-
-    for (;;) {
-        zod_memlog_header header;
-        zod_memlog_result result;
-        size_t            total;
-
-        result = reader_fill(reader, ZOD_MEMLOG_HEADER_SIZE);
-        if (result != ZOD_MEMLOG_OK) {
-            return reader_settle(reader, result);
-        }
-
-        result =
-            zod_memlog_decode_header(reader->storage + reader->start, reader->held_bytes, &header);
-        if (result != ZOD_MEMLOG_OK) {
-            return reader_fail(reader, ZOD_MEMLOG_ERR_FORMAT);
-        }
-
-        total = ZOD_MEMLOG_HEADER_SIZE + (size_t)header.length;
-        if (total > reader->storage_cap) {
-            return reader_fail(reader, ZOD_MEMLOG_ERR_SPACE);
-        }
-
-        result = reader_fill(reader, total);
-        if (result == ZOD_MEMLOG_END) {
-            result = ZOD_MEMLOG_ERR_TRUNC;
-        }
-        if (result != ZOD_MEMLOG_OK) {
-            return reader_settle(reader, result);
-        }
-
-        if (!reader->hello_seen && header.type != ZOD_MEMLOG_HELLO) {
-            return reader_fail(reader, ZOD_MEMLOG_ERR_FORMAT);
-        }
-        if (reader->hello_seen && header.type == ZOD_MEMLOG_HELLO) {
-            return reader_fail(reader, ZOD_MEMLOG_ERR_FORMAT);
-        }
-
-        reader->last_len = total;
-
-        if (!is_known(header.type)) {
-            drop_last_message(reader);
-            continue;
-        }
-
-        result = zod_memlog_decode_message((zod_memlog_type)header.type,
-                                           reader->storage + reader->start + ZOD_MEMLOG_HEADER_SIZE,
-                                           header.length, msg);
-        if (result != ZOD_MEMLOG_OK) {
-            return reader_fail(reader, ZOD_MEMLOG_ERR_FORMAT);
-        }
-
-        reader->hello_seen = true;
-        *type              = (zod_memlog_type)header.type;
-        if (header.type == ZOD_MEMLOG_EVENT_PACKED) {
-            *type = ZOD_MEMLOG_EVENT;
-        }
-
-        return ZOD_MEMLOG_OK;
-    }
-}
-
-#include <string.h>
-
-#define ONE_EVENT (ZOD_MEMLOG_COUNT_SIZE + ZOD_MEMLOG_EVENT_SIZE)
-#define BODY_MAX \
-    (ZOD_MEMLOG_POLICY_HEAD_SIZE + ZOD_MEMLOG_MAX_TEXT)
-#define RECORD_MAX (ZOD_MEMLOG_HEADER_SIZE + BODY_MAX)
-
-static zod_memlog_result fail(zod_memlog_writer *writer, zod_memlog_result result) {
-    if (writer->error == ZOD_MEMLOG_OK) {
-        writer->error = result;
-    }
-
-    return writer->error;
-}
-
-static zod_memlog_result try_write(zod_memlog_writer *writer, const void *bytes, size_t len) {
-    const zod_memlog_transport_sink *sink    = &writer->policy->sink;
-    u64                              started = 0;
-
-    for (;;) {
-        zod_memlog_result result = sink->write(sink->ctx, bytes, len);
-
-        if (result != ZOD_MEMLOG_ERR_SINK ||
-            writer->policy->overflow != ZOD_MEMLOG_OVERFLOW_BLOCK) {
-            return result;
-        }
-
-        if (writer->policy->max_block_ns != ZOD_MEMLOG_NEVER) {
-            started = started ? started : zod_time_ticks_ns();
-            if (zod_time_ticks_ns() - started >= writer->policy->max_block_ns) {
-                return result;
-            }
-        }
-        if (sink->wait) {
-            sink->wait(sink->ctx);
-        }
-    }
-}
-
-static void pay_loss(zod_memlog_writer *writer) {
-    unsigned char     record[ZOD_MEMLOG_HEADER_SIZE + 20u];
-    zod_memlog_msg    msg;
-    zod_memlog_header header;
-    size_t            body = 0;
-    zod_memlog_result result;
-
-    if (writer->lost_events == 0) {
-        return;
-    }
-
-    msg.drop.thread  = ZOD_MEMLOG_DROP_ALL_THREADS;
-    msg.drop.count   = writer->lost_events;
-    msg.drop.time_ns = writer->lost_first_ns;
-    zod_memlog_encode_message(ZOD_MEMLOG_DROP, &msg, record + ZOD_MEMLOG_HEADER_SIZE,
-                              sizeof(record) - ZOD_MEMLOG_HEADER_SIZE, &body);
-
-    header.type   = ZOD_MEMLOG_DROP;
-    header.flags  = 0;
-    header.length = (u32)body;
-    zod_memlog_encode_header(&header, record, ZOD_MEMLOG_HEADER_SIZE);
-
-    result = try_write(writer, record, ZOD_MEMLOG_HEADER_SIZE + body);
-    if (result == ZOD_MEMLOG_OK) {
-        writer->lost_events = 0;
-        return;
-    }
-    if (result != ZOD_MEMLOG_ERR_SINK) {
-        fail(writer, result);
-    }
-}
-
-static zod_memlog_result deliver(zod_memlog_writer *writer, const void *bytes, size_t len,
-                                 u32 events, u64 first_ns) {
-    zod_memlog_result result;
-
-    pay_loss(writer);
-    if (writer->error != ZOD_MEMLOG_OK) {
-        return writer->error;
-    }
-
-    result = try_write(writer, bytes, len);
-    if (result == ZOD_MEMLOG_OK) {
-        return ZOD_MEMLOG_OK;
-    }
-    if (result != ZOD_MEMLOG_ERR_SINK) {
-        return fail(writer, result);
-    }
-
-    if (writer->policy->overflow == ZOD_MEMLOG_OVERFLOW_FAIL) {
-        return fail(writer, result);
-    }
-    if (events == 0) {
-        return result;
-    }
-
-    if (writer->lost_events == 0) {
-        writer->lost_first_ns = first_ns;
-    }
-    writer->lost_events += events;
-
-    return ZOD_MEMLOG_OK;
-}
-
-static int is_packed(const zod_memlog_writer *writer) {
-    return writer->policy->event_format == ZOD_MEMLOG_FORMAT_PACKED;
-}
-
-static size_t body_bytes(const zod_memlog_writer *writer) {
-    if (is_packed(writer)) {
-        return writer->pending_bytes;
-    }
-
-    return ZOD_MEMLOG_COUNT_SIZE + (size_t)writer->pending_events * ZOD_MEMLOG_EVENT_SIZE;
-}
-
-static zod_memlog_result flush_events(zod_memlog_writer *writer) {
-    zod_memlog_header header;
-    zod_bytes_writer  count_field;
-    u32               events = writer->pending_events;
-
-    if (events == 0) {
-        return writer->error;
-    }
-
-    header.type   = is_packed(writer) ? ZOD_MEMLOG_EVENT_PACKED : ZOD_MEMLOG_EVENT;
-    header.flags  = 0;
-    header.length = (u32)body_bytes(writer);
-    zod_memlog_encode_header(&header, writer->scratch, ZOD_MEMLOG_HEADER_SIZE);
-
-    count_field =
-        zod_bytes_writer_of(writer->scratch + ZOD_MEMLOG_HEADER_SIZE, ZOD_MEMLOG_COUNT_SIZE);
-    zod_bytes_put_u32(&count_field, events);
-
-    writer->pending_events = 0;
-
-    return deliver(writer, writer->scratch, ZOD_MEMLOG_HEADER_SIZE + header.length, events,
-                   writer->oldest_pending_ns);
-}
-
-static void append_packed(zod_memlog_writer *writer, const zod_mem_event *event) {
-    unsigned char *body = writer->scratch + ZOD_MEMLOG_HEADER_SIZE;
-
-    if (writer->pending_events == 0) {
-        zod_bytes_writer base =
-            zod_bytes_writer_of(body + ZOD_MEMLOG_COUNT_SIZE, ZOD_MEMLOG_PACKED_BASE_SIZE);
-
-        zod_bytes_put_u64(&base, event->time_ns);
-        memset(&writer->packed_state, 0, sizeof(writer->packed_state));
-        writer->packed_state.time_ns = event->time_ns;
-        writer->pending_bytes        = ZOD_MEMLOG_PACKED_HEAD_SIZE;
-        writer->oldest_pending_ns    = event->time_ns;
-    }
-
-    writer->pending_bytes +=
-        zod_memlog_packed_append(body + writer->pending_bytes, &writer->packed_state, event);
-    writer->pending_events++;
-}
-
-static void append_event(zod_memlog_writer *writer, const zod_mem_event *event) {
-    unsigned char one_event[ONE_EVENT];
-
-    if (is_packed(writer)) {
-        append_packed(writer, event);
-        return;
-    }
-
-    zod_memlog_msg msg;
-    size_t         encoded = 0;
-
-    msg.wbatch.events      = event;
-    msg.wbatch.count       = 1;
-    zod_memlog_encode_message(ZOD_MEMLOG_EVENT, &msg, one_event, sizeof(one_event), &encoded);
-
-    memcpy(writer->scratch + ZOD_MEMLOG_EVENT_OFFSET +
-               (size_t)writer->pending_events * ZOD_MEMLOG_EVENT_SIZE,
-           one_event + ZOD_MEMLOG_COUNT_SIZE, ZOD_MEMLOG_EVENT_SIZE);
-
-    if (writer->pending_events == 0) {
-        writer->oldest_pending_ns = event->time_ns;
-    }
-    writer->pending_events++;
-}
-
-static zod_memlog_result send_control(zod_memlog_writer *writer, zod_memlog_type type,
-                                      const zod_memlog_msg *msg) {
-    unsigned char     record[RECORD_MAX];
-    zod_memlog_header header;
-    size_t            body = 0;
-    zod_memlog_result result;
-
-    if (!writer) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (writer->error != ZOD_MEMLOG_OK) {
-        return writer->error;
-    }
-
-    result = zod_memlog_encode_message(type, msg, record + ZOD_MEMLOG_HEADER_SIZE,
-                                       sizeof(record) - ZOD_MEMLOG_HEADER_SIZE, &body);
-    if (result != ZOD_MEMLOG_OK) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    if (flush_events(writer) != ZOD_MEMLOG_OK) {
-        return writer->error;
-    }
-
-    header.type   = (u8)type;
-    header.flags  = 0;
-    header.length = (u32)body;
-    zod_memlog_encode_header(&header, record, ZOD_MEMLOG_HEADER_SIZE);
-
-    return deliver(writer, record, ZOD_MEMLOG_HEADER_SIZE + body, 0, 0);
-}
-
-static size_t text_length(const char *text) {
-    size_t length = 0;
-
-    while (length <= ZOD_MEMLOG_MAX_TEXT && text[length] != '\0') {
-        length++;
-    }
-
-    return length;
-}
-
-static zod_memlog_result send_text(zod_memlog_writer *writer, zod_memlog_type type, u32 id,
-                                   const char *text) {
-    zod_memlog_msg msg;
-
-    if (!text) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    msg.text.id     = id;
-    msg.text.text   = text;
-    msg.text.length = text_length(text);
-
-    return send_control(writer, type, &msg);
-}
-
-zod_memlog_result zod_memlog_write_hello(zod_memlog_writer *writer, u64 ticks_base,
-                                         u64 utc_base_ns) {
-    zod_memlog_msg msg;
-
-    msg.hello.version     = ZOD_MEMLOG_VERSION;
-    msg.hello.byte_order  = ZOD_MEMLOG_LITTLE;
-    msg.hello.event_size  = ZOD_MEMLOG_EVENT_SIZE;
-    msg.hello.ticks_base  = ticks_base;
-    msg.hello.utc_base_ns = utc_base_ns;
-
-    return send_control(writer, ZOD_MEMLOG_HELLO, &msg);
-}
-
-zod_memlog_result zod_memlog_write_file_name(zod_memlog_writer *writer, u32 id, const char *text) {
-    return send_text(writer, ZOD_MEMLOG_FILE_NAME, id, text);
-}
-
-zod_memlog_result zod_memlog_write_tag(zod_memlog_writer *writer, u8 id, const char *text) {
-    return send_text(writer, ZOD_MEMLOG_TAG, id, text);
-}
-
-zod_memlog_result zod_memlog_write_thread(zod_memlog_writer *writer, u32 index, const char *text) {
-    return send_text(writer, ZOD_MEMLOG_THREAD, index, text);
-}
-
-zod_memlog_result zod_memlog_write_policy(zod_memlog_writer *writer, u32 id, u8 kind,
-                                          const char *text) {
-    zod_memlog_msg message;
-
-    if (!text) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    message.policy.id     = id;
-    message.policy.kind   = kind;
-    message.policy.text   = text;
-    message.policy.length = text_length(text);
-
-    return send_control(writer, ZOD_MEMLOG_POLICY, &message);
-}
-
-zod_memlog_result zod_memlog_write_drop(zod_memlog_writer *writer, u32 thread, u64 count,
-                                        u64 time_ns) {
-    zod_memlog_msg msg;
-
-    msg.drop.thread  = thread;
-    msg.drop.count   = count;
-    msg.drop.time_ns = time_ns;
-
-    return send_control(writer, ZOD_MEMLOG_DROP, &msg);
-}
-
-static int scratch_fits(const zod_memlog_writer_policy *policy, size_t scratch_cap) {
-    u32 max_events = policy->flush.max_events;
-
-    if (policy->event_format == ZOD_MEMLOG_FORMAT_WIDE) {
-        return scratch_cap >= ZOD_MEMLOG_SCRATCH_SIZE(max_events);
-    }
-    if (policy->event_format != ZOD_MEMLOG_FORMAT_PACKED) {
-        return 0;
-    }
-
-    return ZOD_MEMLOG_PACKED_SCRATCH_SIZE(max_events) - ZOD_MEMLOG_HEADER_SIZE <=
-               ZOD_MEMLOG_MAX_PAYLOAD &&
-           scratch_cap >= ZOD_MEMLOG_PACKED_SCRATCH_SIZE(max_events);
-}
-
-zod_memlog_result zod_memlog_writer_init(zod_memlog_writer              *writer,
-                                         const zod_memlog_writer_policy *policy, void *scratch,
-                                         size_t scratch_cap) {
-    if (!writer || !policy || !scratch || !policy->sink.write) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (policy->flush.max_events == 0 || policy->flush.max_events > ZOD_MEMLOG_MAX_BATCH) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (!scratch_fits(policy, scratch_cap)) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    memset(writer, 0, sizeof(*writer));
-    writer->policy      = policy;
-    writer->scratch     = (unsigned char *)scratch;
-    writer->scratch_cap = scratch_cap;
-    writer->error       = ZOD_MEMLOG_OK;
-
-    return ZOD_MEMLOG_OK;
-}
-
-zod_memlog_result zod_memlog_write_events(zod_memlog_writer *writer, const zod_mem_event *events,
-                                          u32 count) {
-    const zod_memlog_flush_rule *rule;
-
-    if (!writer || (count > 0 && !events)) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    rule = &writer->policy->flush;
-
-    for (u32 i = 0; is_packed(writer) && i < count; i++) {
-        if (events[i].op > ZOD_MEMLOG_PACKED_MAX_OP) {
-            return ZOD_MEMLOG_ERR_ARG;
-        }
-    }
-
-    for (u32 i = 0; i < count; i++) {
-        if (writer->error != ZOD_MEMLOG_OK) {
-            return writer->error;
-        }
-
-        append_event(writer, &events[i]);
-
-        if (writer->pending_events >= rule->max_events || body_bytes(writer) >= rule->max_bytes) {
-            flush_events(writer);
-        }
-    }
-
-    return writer->error;
-}
-
-zod_memlog_result zod_memlog_tick(zod_memlog_writer *writer, u64 now_ns) {
-    u64 age;
-
-    if (!writer) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (writer->error != ZOD_MEMLOG_OK || writer->pending_events == 0) {
-        return writer->error;
-    }
-
-    age = now_ns > writer->oldest_pending_ns ? now_ns - writer->oldest_pending_ns : 0;
-    if (age >= writer->policy->flush.max_latency_ns) {
-        flush_events(writer);
-    }
-
-    return writer->error;
-}
-
-zod_memlog_result zod_memlog_flush(zod_memlog_writer *writer) {
-    const zod_memlog_transport_sink *sink;
-    zod_memlog_result                result;
-
-    if (!writer) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (writer->error != ZOD_MEMLOG_OK) {
-        return writer->error;
-    }
-
-    flush_events(writer);
-    pay_loss(writer);
-    if (writer->error != ZOD_MEMLOG_OK) {
-        return writer->error;
-    }
-
-    sink = &writer->policy->sink;
-    if (sink->flush) {
-        result = sink->flush(sink->ctx);
-        if (result != ZOD_MEMLOG_OK) {
-            return fail(writer, result);
-        }
-    }
-
-    return writer->error;
-}
-
-zod_memlog_result zod_memlog_writer_error(const zod_memlog_writer *writer) {
-    return writer ? writer->error : ZOD_MEMLOG_ERR_ARG;
-}
-
-u64 zod_memlog_writer_lost(const zod_memlog_writer *writer) {
-    return writer ? writer->lost_events : 0;
-}
-
-static zod_memlog_result file_write(void *ctx, const void *bytes, size_t len) {
-    zod_file *log_file = (zod_file *)ctx;
-
-    if (len == 0) {
-        return ZOD_MEMLOG_OK;
-    }
-    if (!bytes) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (zod_file_write(log_file, bytes, len) != ZOD_FILE_OK) {
-        return ZOD_MEMLOG_ERR_IO;
-    }
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result file_flush(void *ctx) {
-    zod_file *log_file = (zod_file *)ctx;
-
-    if (zod_file_flush(log_file) != ZOD_FILE_OK) {
-        return ZOD_MEMLOG_ERR_IO;
-    }
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result file_read(void *ctx, void *buf, size_t want, size_t *got) {
-    zod_file *log_file = (zod_file *)ctx;
-    size_t    read_len = 0;
-
-    if (!got) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    *got = 0;
-
-    if (want == 0) {
-        return ZOD_MEMLOG_OK;
-    }
-    if (!buf) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (zod_file_read(log_file, buf, want, &read_len) != ZOD_FILE_OK) {
-        return ZOD_MEMLOG_ERR_IO;
-    }
-    if (read_len == 0) {
-        return ZOD_MEMLOG_END;
-    }
-
-    *got = read_len;
-
-    return ZOD_MEMLOG_OK;
-}
-
-zod_memlog_transport_sink zod_memlog_sink_to_file(zod_file *log_file) {
-    zod_memlog_transport_sink sink;
-
-    sink.write = log_file ? file_write : NULL;
-    sink.flush = log_file ? file_flush : NULL;
-    sink.wait  = NULL;
-    sink.ctx   = log_file;
-
-    return sink;
-}
-
-zod_memlog_transport_source zod_memlog_source_from_file(zod_file *log_file) {
-    zod_memlog_transport_source source;
-
-    source.read = log_file ? file_read : NULL;
-    source.ctx  = log_file;
-
-    return source;
-}
-
-static zod_memlog_result mem_write(void *ctx, const void *bytes, size_t len) {
-    zod_bytes_writer *writer = (zod_bytes_writer *)ctx;
-
-    if (len == 0) {
-        return ZOD_MEMLOG_OK;
-    }
-    if (!bytes) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (writer->overflow) {
-        return ZOD_MEMLOG_ERR_SINK;
-    }
-    if (len > writer->cap - writer->len) {
-        return ZOD_MEMLOG_ERR_SINK;
-    }
-
-    zod_bytes_put_bytes(writer, bytes, len);
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result mem_flush(void *ctx) {
-    (void)ctx;
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result mem_read(void *ctx, void *buf, size_t want, size_t *got) {
-    zod_bytes_reader *reader = (zod_bytes_reader *)ctx;
-    size_t            left;
-    size_t            chunk_len;
-
-    if (!got) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    *got = 0;
-
-    if (want == 0) {
-        return ZOD_MEMLOG_OK;
-    }
-    if (!buf) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (reader->underflow) {
-        return ZOD_MEMLOG_ERR_IO;
-    }
-
-    left = reader->len - reader->pos;
-    if (left == 0) {
-        return ZOD_MEMLOG_END;
-    }
-
-    chunk_len = want < left ? want : left;
-    zod_bytes_get_bytes(reader, buf, chunk_len);
-    *got = chunk_len;
-
-    return ZOD_MEMLOG_OK;
-}
-
-zod_memlog_transport_sink zod_memlog_sink_to_ram(zod_bytes_writer *log_writer) {
-    zod_memlog_transport_sink sink;
-
-    sink.write = log_writer ? mem_write : NULL;
-    sink.flush = log_writer ? mem_flush : NULL;
-    sink.wait  = NULL;
-    sink.ctx   = log_writer;
-
-    return sink;
-}
-
-zod_memlog_transport_source zod_memlog_source_from_ram(zod_bytes_reader *log_reader) {
-    zod_memlog_transport_source source;
-
-    source.read = log_reader ? mem_read : NULL;
-    source.ctx  = log_reader;
-
-    return source;
-}
-
-#include <string.h>
-
-#define WAIT_SLEEP_MS 1u
-
-static int is_tcp(const zod_memlog_socket *state) { return state->kind == ZOD_MEMLOG_SOCKET_TCP; }
-
-static size_t tail_length(const zod_memlog_socket *state) {
-    return state->staging_end - state->staging_start;
-}
-
-static zod_memlog_result map_net_error(zod_net_result result) {
-    return result == ZOD_NET_ERR_ARG ? ZOD_MEMLOG_ERR_ARG : ZOD_MEMLOG_ERR_IO;
-}
-
-static zod_memlog_result drain_tail(zod_memlog_socket *state) {
-    while (tail_length(state) > 0) {
-        size_t         sent   = 0;
-        zod_net_result result = zod_net_send(state->socket, state->staging + state->staging_start,
-                                             tail_length(state), &sent);
-
-        if (result == ZOD_NET_AGAIN) {
-            return ZOD_MEMLOG_OK;
-        }
-        if (result != ZOD_NET_OK) {
-            return map_net_error(result);
-        }
-        if (sent == 0) {
-            return ZOD_MEMLOG_OK;
-        }
-
-        state->staging_start += sent;
-    }
-
-    state->staging_start = 0;
-    state->staging_end   = 0;
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result tcp_write(zod_memlog_socket *state, const void *bytes, size_t length) {
-    zod_memlog_result drained;
-    zod_net_result    result;
-    size_t            sent = 0;
-
-    if (length > state->max_write) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    drained = drain_tail(state);
-    if (drained != ZOD_MEMLOG_OK) {
-        return drained;
-    }
-    if (tail_length(state) > 0) {
-        return ZOD_MEMLOG_ERR_SINK;
-    }
-
-    result = zod_net_send(state->socket, bytes, length, &sent);
-    if (result == ZOD_NET_AGAIN || (result == ZOD_NET_OK && sent == 0)) {
-        return ZOD_MEMLOG_ERR_SINK;
-    }
-    if (result != ZOD_NET_OK) {
-        return map_net_error(result);
-    }
-    if (sent == length) {
-        return ZOD_MEMLOG_OK;
-    }
-
-    memcpy(state->staging, (const unsigned char *)bytes + sent, length - sent);
-    state->staging_start = 0;
-    state->staging_end   = length - sent;
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result udp_write(zod_memlog_socket *state, const void *bytes, size_t length) {
-    zod_net_result result;
-
-    if (length > state->max_write || state->peer == NULL) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    result = zod_net_sendto(state->socket, state->peer, bytes, length);
-    if (result == ZOD_NET_OK) {
-        return ZOD_MEMLOG_OK;
-    }
-
-    return result == ZOD_NET_AGAIN ? ZOD_MEMLOG_ERR_SINK : map_net_error(result);
-}
-
-static zod_memlog_result socket_write(void *ctx, const void *bytes, size_t length) {
-    zod_memlog_socket *state = (zod_memlog_socket *)ctx;
-
-    if (length == 0) {
-        return ZOD_MEMLOG_OK;
-    }
-    if (bytes == NULL) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    return is_tcp(state) ? tcp_write(state, bytes, length) : udp_write(state, bytes, length);
-}
-
-static zod_memlog_result socket_flush(void *ctx) {
-    zod_memlog_socket *state = (zod_memlog_socket *)ctx;
-
-    return is_tcp(state) ? drain_tail(state) : ZOD_MEMLOG_OK;
-}
-
-static void socket_wait(void *ctx) {
-    (void)ctx;
-    zod_thread_sleep_ms(WAIT_SLEEP_MS);
-}
-
-static zod_memlog_result tcp_read(zod_memlog_socket *state, void *buffer, size_t want,
-                                  size_t *got) {
-    zod_net_result result = zod_net_recv(state->socket, buffer, want, got);
-
-    if (result == ZOD_NET_OK) {
-        return ZOD_MEMLOG_OK;
-    }
-    if (result == ZOD_NET_AGAIN) {
-        return ZOD_MEMLOG_AGAIN;
-    }
-
-    return result == ZOD_NET_CLOSED ? ZOD_MEMLOG_END : ZOD_MEMLOG_ERR_IO;
-}
-
-static zod_memlog_result udp_read(zod_memlog_socket *state, void *buffer, size_t want,
-                                  size_t *got) {
-    size_t count = 0;
-
-    if (tail_length(state) == 0) {
-        zod_net_result result =
-            zod_net_recvfrom(state->socket, state->staging, state->staging_capacity, &count, NULL);
-
-        if (result == ZOD_NET_AGAIN || (result == ZOD_NET_OK && count == 0)) {
-            return ZOD_MEMLOG_AGAIN;
-        }
-        if (result != ZOD_NET_OK) {
-            return ZOD_MEMLOG_ERR_IO;
-        }
-
-        state->staging_start = 0;
-        state->staging_end   = count;
-    }
-
-    count = tail_length(state) < want ? tail_length(state) : want;
-    memcpy(buffer, state->staging + state->staging_start, count);
-    state->staging_start += count;
-    *got = count;
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result socket_read(void *ctx, void *buffer, size_t want, size_t *got) {
-    zod_memlog_socket *state = (zod_memlog_socket *)ctx;
-
-    if (got == NULL) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    *got = 0;
-
-    if (want == 0) {
-        return ZOD_MEMLOG_OK;
-    }
-    if (buffer == NULL) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    return is_tcp(state) ? tcp_read(state, buffer, want, got) : udp_read(state, buffer, want, got);
-}
-
-zod_memlog_result zod_memlog_socket_init(zod_memlog_socket           *state,
-                                         const zod_memlog_socket_cfg *cfg) {
-    zod_net_policy   policy;
-    zod_net_protocol wanted;
-    size_t           max_write;
-
-    if (state == NULL || cfg == NULL || cfg->socket == NULL) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-    if (zod_net_policy_of(cfg->socket, &policy) != ZOD_NET_OK) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    wanted = cfg->kind == ZOD_MEMLOG_SOCKET_TCP ? ZOD_NET_TCP : ZOD_NET_UDP;
-    if (policy.type != wanted || (cfg->staging == NULL && cfg->staging_capacity > 0)) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    if (wanted == ZOD_NET_TCP) {
-        max_write = cfg->staging == NULL ? 0 : cfg->staging_capacity;
-    } else {
-        max_write = policy.protocol.udp.max_payload;
-        if (cfg->staging == NULL || cfg->staging_capacity < max_write) {
-            return ZOD_MEMLOG_ERR_ARG;
-        }
-    }
-
-    memset(state, 0, sizeof(*state));
-    state->kind             = cfg->kind;
-    state->socket           = cfg->socket;
-    state->peer             = cfg->peer;
-    state->staging          = (unsigned char *)cfg->staging;
-    state->staging_capacity = cfg->staging_capacity;
-    state->max_write        = max_write;
-
-    return ZOD_MEMLOG_OK;
-}
-
-zod_memlog_transport_sink zod_memlog_sink_to_socket(zod_memlog_socket *state) {
-    zod_memlog_transport_sink sink;
-
-    sink.write = state ? socket_write : NULL;
-    sink.flush = state ? socket_flush : NULL;
-    sink.wait  = (state && is_tcp(state)) ? socket_wait : NULL;
-    sink.ctx   = state;
-
-    return sink;
-}
-
-zod_memlog_transport_source zod_memlog_source_from_socket(zod_memlog_socket *state) {
-    zod_memlog_transport_source source;
-
-    source.read = state ? socket_read : NULL;
-    source.ctx  = state;
-
-    return source;
-}
-
-size_t zod_memlog_socket_max_write(const zod_memlog_socket *state) {
-    return state ? state->max_write : 0;
-}
-
-size_t zod_memlog_socket_pending(const zod_memlog_socket *state) {
-    return (state && is_tcp(state)) ? tail_length(state) : 0;
-}
-
-static zod_memlog_result tee_write(void *ctx, const void *bytes, size_t len) {
-    zod_memlog_tee *tee = (zod_memlog_tee *)ctx;
-
-    for (unsigned int i = 0; i < tee->count; i++) {
-        zod_memlog_transport_sink *sink   = &tee->sinks[i];
-        zod_memlog_result          result = sink->write(sink->ctx, bytes, len);
-
-        if (result == ZOD_MEMLOG_OK) {
-            continue;
-        }
-        if (result == ZOD_MEMLOG_ERR_SINK && i > 0) {
-            return ZOD_MEMLOG_ERR_IO;
-        }
-
-        return result;
-    }
-
-    return ZOD_MEMLOG_OK;
-}
-
-static zod_memlog_result tee_flush(void *ctx) {
-    zod_memlog_tee   *tee   = (zod_memlog_tee *)ctx;
-    zod_memlog_result first = ZOD_MEMLOG_OK;
-
-    for (unsigned int i = 0; i < tee->count; i++) {
-        zod_memlog_transport_sink *sink   = &tee->sinks[i];
-        zod_memlog_result          result = ZOD_MEMLOG_OK;
-
-        if (sink->flush) {
-            result = sink->flush(sink->ctx);
-        }
-        if (result != ZOD_MEMLOG_OK && first == ZOD_MEMLOG_OK) {
-            first = result;
-        }
-    }
-
-    return first;
-}
-
-static void tee_wait(void *ctx) {
-    zod_memlog_tee *tee = (zod_memlog_tee *)ctx;
-
-    tee->sinks[0].wait(tee->sinks[0].ctx);
-}
-
-static bool tee_is_usable(const zod_memlog_tee *tee, const zod_memlog_transport_sink *sinks,
-                          unsigned int count) {
-    if (!tee || !sinks || count == 0 || count > ZOD_MEMLOG_TEE_MAX) {
-        return false;
-    }
-
-    for (unsigned int i = 0; i < count; i++) {
-        if (!sinks[i].write) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-zod_memlog_transport_sink zod_memlog_sink_tee(zod_memlog_tee                  *tee,
-                                              const zod_memlog_transport_sink *sinks,
-                                              unsigned int                     count) {
-    zod_memlog_transport_sink sink = { NULL, NULL, NULL, NULL };
-
-    if (!tee_is_usable(tee, sinks, count)) {
-        return sink;
-    }
-
-    for (unsigned int i = 0; i < count; i++) {
-        tee->sinks[i] = sinks[i];
-    }
-    tee->count = count;
-
-    sink.write = tee_write;
-    sink.flush = tee_flush;
-    sink.wait  = sinks[0].wait ? tee_wait : NULL;
-    sink.ctx   = tee;
-
-    return sink;
-}
 #ifndef ZOD_MEMTRACK_INTERNAL_H
 #define ZOD_MEMTRACK_INTERNAL_H
 
@@ -1906,12 +19,25 @@ ZOD_INTERNAL void memtrack_hooks_filter_set(unsigned int min_size, unsigned int 
 ZOD_INTERNAL bool memtrack_mute_begin(void);
 ZOD_INTERNAL void memtrack_mute_end(void);
 
-ZOD_INTERNAL zod_memtrack_result memtrack_recorder_open(const zod_memtrack_log_cfg *cfg);
-ZOD_INTERNAL zod_memtrack_result memtrack_recorder_hello(void);
-ZOD_INTERNAL bool                memtrack_recorder_attached(void);
-ZOD_INTERNAL unsigned long long  memtrack_recorder_unnamed_files(void);
-ZOD_INTERNAL zod_memlog_result   memtrack_recorder_pump(unsigned long long now_ns);
-ZOD_INTERNAL zod_memlog_result   memtrack_recorder_close(void);
+ZOD_INTERNAL bool memtrack_tracking_ready(void);
+
+ZOD_INTERNAL zod_memtrack_result memtrack_target_setup(zod_memtrack_target           *target,
+                                                       const zod_memtrack_target_cfg *cfg);
+ZOD_INTERNAL zod_memtrack_result memtrack_target_hello(zod_memtrack_target *target);
+ZOD_INTERNAL void                memtrack_target_consume(void *target, const zod_mem_event *event);
+ZOD_INTERNAL void memtrack_target_tick(zod_memtrack_target *target, unsigned long long now_ns);
+ZOD_INTERNAL zod_memtrack_result memtrack_target_finish(zod_memtrack_target *target);
+
+ZOD_INTERNAL bool               memtrack_targets_contains(const zod_memtrack_target *target);
+ZOD_INTERNAL bool               memtrack_targets_full(void);
+ZOD_INTERNAL void               memtrack_targets_add(zod_memtrack_target *target);
+ZOD_INTERNAL void               memtrack_targets_remove(zod_memtrack_target *target);
+ZOD_INTERNAL unsigned int       memtrack_targets_count(void);
+ZOD_INTERNAL unsigned long long memtrack_targets_unnamed_files(void);
+
+ZOD_INTERNAL zod_memtrack_result memtrack_targets_pump(unsigned long long now_ns);
+
+ZOD_INTERNAL zod_memtrack_result memtrack_targets_shutdown(void);
 
 ZOD_INTERNAL void memtrack_registry_push(const zod_mem_event *e);
 
@@ -1927,167 +53,6 @@ ZOD_INTERNAL void memtrack_registry_thread_exit(void *slot);
 
 ZOD_INTERNAL bool memtrack_tls_arm(void *slot);
 ZOD_INTERNAL void memtrack_tls_os_name(char *out, size_t cap);
-
-#endif
-
-#if ZOD_MEM_HOOKS
-
-enum {
-    TRACKING_IDLE,
-    TRACKING_STARTING,
-    TRACKING_READY,
-    TRACKING_STOPPING,
-};
-
-static zod_atomic_u32 g_tracking_state;
-
-static bool state_move(unsigned int from, unsigned int to) {
-    unsigned int expected = from;
-
-    return zod_atomic_u32_cas_acquire_release(&g_tracking_state, &expected, to);
-}
-
-static void state_set(unsigned int state) {
-    zod_atomic_u32_store_release(&g_tracking_state, state);
-}
-
-static bool tracking_ready(void) {
-    return zod_atomic_u32_load_acquire(&g_tracking_state) == TRACKING_READY;
-}
-
-static int ring_events_ok(unsigned int ring_events) {
-    return zod_spsc_ring_buffer_pow2_(ring_events) && ring_events <= ZOD_SPSC_RING_BUFFER_MAX_CAP;
-}
-
-zod_memtrack_result zod_memtrack_start(const zod_memtrack_cfg *cfg) {
-    unsigned int ring_events = cfg ? cfg->ring_events : 0;
-    bool         with_log    = cfg && cfg->log.policy;
-
-    if (!state_move(TRACKING_IDLE, TRACKING_STARTING)) {
-        return ZOD_MEMTRACK_ERR_STATE;
-    }
-    if (ring_events == 0) {
-        ring_events = ZOD_MEMTRACK_RING_EVENTS;
-    }
-    if (!ring_events_ok(ring_events)) {
-        state_set(TRACKING_IDLE);
-
-        return ZOD_MEMTRACK_ERR_ARG;
-    }
-    if (with_log) {
-        zod_memtrack_result opened = memtrack_recorder_open(&cfg->log);
-
-        if (opened != ZOD_MEMTRACK_OK) {
-            state_set(TRACKING_IDLE);
-
-            return opened;
-        }
-    }
-
-    memtrack_registry_reset(ring_events);
-    memtrack_hooks_filter_set(cfg ? cfg->min_size : 0, cfg ? cfg->sample_every : 0);
-    if (!memtrack_hooks_attach()) {
-        if (with_log) {
-            memtrack_recorder_close();
-        }
-        state_set(TRACKING_IDLE);
-
-        return ZOD_MEMTRACK_ERR_SYS;
-    }
-
-    state_set(TRACKING_READY);
-
-    if (with_log && memtrack_recorder_hello() != ZOD_MEMTRACK_OK) {
-        if (state_move(TRACKING_READY, TRACKING_STOPPING)) {
-            memtrack_hooks_detach();
-            memtrack_recorder_close();
-            state_set(TRACKING_IDLE);
-        }
-
-        return ZOD_MEMTRACK_ERR_SYS;
-    }
-
-    return ZOD_MEMTRACK_OK;
-}
-
-zod_memlog_result zod_memtrack_stop(void) {
-    zod_memlog_result closed = ZOD_MEMLOG_OK;
-
-    if (!state_move(TRACKING_READY, TRACKING_STOPPING)) {
-        return ZOD_MEMLOG_OK;
-    }
-
-    memtrack_hooks_detach();
-    if (memtrack_recorder_attached()) {
-        closed = memtrack_recorder_close();
-    }
-    state_set(TRACKING_IDLE);
-
-    return closed;
-}
-
-zod_memlog_result zod_memtrack_pump(unsigned long long now_ns) {
-    if (!tracking_ready() || !memtrack_recorder_attached()) {
-        return ZOD_MEMLOG_ERR_ARG;
-    }
-
-    return memtrack_recorder_pump(now_ns);
-}
-
-unsigned int zod_memtrack_drain(zod_memtrack_consume_fn fn, void *ctx) {
-    if (memtrack_recorder_attached()) {
-        return 0;
-    }
-
-    return memtrack_registry_drain(fn, ctx);
-}
-
-void zod_memtrack_thread_name(const char *name) {
-    if (!tracking_ready() || !name) {
-        return;
-    }
-
-    memtrack_registry_thread_name_set(name);
-}
-
-zod_memtrack_stats zod_memtrack_stats_get(void) {
-    zod_memtrack_stats stats = memtrack_registry_stats();
-
-    stats.unnamed_files      = memtrack_recorder_unnamed_files();
-
-    return stats;
-}
-
-#else
-
-zod_memtrack_result zod_memtrack_start(const zod_memtrack_cfg *cfg) {
-    (void)cfg;
-
-    return ZOD_MEMTRACK_ERR_MODE;
-}
-
-zod_memlog_result zod_memtrack_stop(void) { return ZOD_MEMLOG_OK; }
-
-zod_memlog_result zod_memtrack_pump(unsigned long long now_ns) {
-    (void)now_ns;
-
-    return ZOD_MEMLOG_ERR_ARG;
-}
-
-unsigned int zod_memtrack_drain(zod_memtrack_consume_fn fn, void *ctx) {
-    (void)fn;
-    (void)ctx;
-
-    return 0;
-}
-
-void zod_memtrack_thread_name(const char *name) { (void)name; }
-
-zod_memtrack_stats zod_memtrack_stats_get(void) {
-    zod_memtrack_stats stats = { 0 };
-
-    return stats;
-}
 
 #endif
 
@@ -2268,311 +233,6 @@ void memtrack_mute_end(void) { zod_guard_memtrack_leave(); }
 bool memtrack_mute_begin(void) { return false; }
 
 void memtrack_mute_end(void) {}
-
-#endif
-#ifndef ZOD_SYS_MEM_POLICY_REGISTRY_H
-#define ZOD_SYS_MEM_POLICY_REGISTRY_H
-
-#include <stdbool.h>
-
-#define SYS_MEM_AREA_POLICY_NAME "area"
-
-ZOD_INTERNAL bool sys_mem_internal_policy_info(unsigned int id, zod_policy_kind *kind,
-                                               char name[ZOD_POLICY_NAME_MAX]);
-
-#endif
-
-#if ZOD_MEM_HOOKS
-
-    #include <stdint.h>
-    #include <stdio.h>
-    #include <string.h>
-
-    #define UNKNOWN_FILE     0u
-    #define FIRST_FILE_ID    1u
-    #define NAME_CAP         32u
-    #define THREAD_TABLE_CAP 1024u
-    #define TAG_CAP          32u
-    #define POLICY_CAP       (ZOD_POLICY_FIRST_USER + ZOD_POLICY_MAX_USER)
-
-    #ifndef ZOD_MEMTRACK_CLOSE_WAIT_NS
-        #define ZOD_MEMTRACK_CLOSE_WAIT_NS 1000000000ull
-    #endif
-    #ifndef ZOD_MEMTRACK_CLOSE_RETRY_MS
-        #define ZOD_MEMTRACK_CLOSE_RETRY_MS 1u
-    #endif
-
-    #define MEM_TAG(name) #name,
-static const char *const TAG_NAMES[] = {
-
-MEM_TAG(GENERAL)
-MEM_TAG(AREA)
-MEM_TAG(DYNAMIC_ARRAY)
-MEM_TAG(STATIC_ARRAY)
-MEM_TAG(CONFIG)
-};
-    #undef MEM_TAG
-
-    #define TAG_NAME_COUNT (sizeof(TAG_NAMES) / sizeof(TAG_NAMES[0]))
-
-static unsigned int file_hash(unsigned long long pointer) { return zod_hash_u64(pointer); }
-
-static int file_eq(unsigned long long left, unsigned long long right) { return left == right; }
-
-ZOD_HASH_TABLE_DEF(file_ids, unsigned long long, unsigned int, ZOD_MEMTRACK_MAX_FILES, file_hash,
-                   file_eq);
-
-static struct recorder {
-    zod_memlog_writer       writer;
-    zod_hash_table_file_ids file_ids;
-    unsigned int            thread_named[THREAD_TABLE_CAP];
-    unsigned int            thread_named_count;
-    unsigned char           tag_named[TAG_CAP];
-    unsigned char           policy_named[POLICY_CAP];
-    unsigned long long      dropped_reported;
-    unsigned long long      unnamed_files;
-    bool                    running;
-} g_recorder;
-
-static const char *file_base_name(const char *path) {
-    const char *name = path;
-    size_t      length;
-
-    for (const char *at = path; *at; at++) {
-        if (*at == '/' || *at == '\\') {
-            name = at + 1;
-        }
-    }
-
-    length = strlen(name);
-
-    return length > ZOD_MEMLOG_MAX_TEXT ? name + (length - ZOD_MEMLOG_MAX_TEXT) : name;
-}
-
-static unsigned int name_new_file(unsigned long long pointer) {
-    unsigned int id = g_recorder.file_ids.count + FIRST_FILE_ID;
-
-    if (zod_hash_table_file_ids_put(&g_recorder.file_ids, pointer, id) != ZOD_HASH_TABLE_ADDED) {
-        g_recorder.unnamed_files++;
-
-        return UNKNOWN_FILE;
-    }
-
-    zod_memlog_write_file_name(&g_recorder.writer, id,
-                               file_base_name((const char *)(uintptr_t)pointer));
-
-    return id;
-}
-
-static unsigned int file_id_of(unsigned long long pointer) {
-    unsigned int *known;
-
-    if (pointer == 0) {
-        return UNKNOWN_FILE;
-    }
-
-    known = zod_hash_table_file_ids_get(&g_recorder.file_ids, pointer);
-    if (known) {
-        return *known;
-    }
-
-    return name_new_file(pointer);
-}
-
-static bool find_thread(unsigned int id, size_t *index) {
-    size_t low  = 0;
-    size_t high = g_recorder.thread_named_count;
-
-    while (low < high) {
-        size_t middle = low + (high - low) / 2;
-
-        if (g_recorder.thread_named[middle] == id) {
-            *index = middle;
-            return true;
-        }
-        if (g_recorder.thread_named[middle] < id) {
-            low = middle + 1;
-            continue;
-        }
-        high = middle;
-    }
-
-    *index = low;
-
-    return false;
-}
-
-static void name_thread_once(unsigned int thread) {
-    char   name[NAME_CAP];
-    size_t index;
-
-    if (find_thread(thread, &index) || g_recorder.thread_named_count >= THREAD_TABLE_CAP) {
-        return;
-    }
-
-    memmove(&g_recorder.thread_named[index + 1], &g_recorder.thread_named[index],
-            (g_recorder.thread_named_count - index) * sizeof(unsigned int));
-    g_recorder.thread_named[index] = thread;
-    g_recorder.thread_named_count++;
-
-    if (!memtrack_registry_thread_name(thread, name, sizeof(name))) {
-        snprintf(name, sizeof(name), "thread %u", thread);
-    }
-    zod_memlog_write_thread(&g_recorder.writer, thread, name);
-}
-
-static void name_tag_once(unsigned int tag) {
-    char name[NAME_CAP];
-
-    if (g_recorder.tag_named[tag]) {
-        return;
-    }
-
-    g_recorder.tag_named[tag] = 1;
-    if (tag < TAG_NAME_COUNT) {
-        zod_memlog_write_tag(&g_recorder.writer, (unsigned char)tag, TAG_NAMES[tag]);
-        return;
-    }
-
-    snprintf(name, sizeof(name), "tag %u", tag);
-    zod_memlog_write_tag(&g_recorder.writer, (unsigned char)tag, name);
-}
-
-static void name_policy_once(unsigned long long id) {
-    zod_policy_kind kind;
-    char            name[ZOD_POLICY_NAME_MAX];
-
-    if (id >= POLICY_CAP || g_recorder.policy_named[id]) {
-        return;
-    }
-    if (!sys_mem_internal_policy_info((unsigned int)id, &kind, name)) {
-        return;
-    }
-
-    g_recorder.policy_named[id] = 1;
-    zod_memlog_write_policy(&g_recorder.writer, (unsigned int)id, (unsigned char)kind, name);
-}
-
-static void record_event(void *ctx, const zod_mem_event *event) {
-    zod_mem_event sent = *event;
-
-    (void)ctx;
-    if (zod_memlog_writer_error(&g_recorder.writer) != ZOD_MEMLOG_OK) {
-        return;
-    }
-
-    sent.file = file_id_of(event->file);
-    name_thread_once(event->thread);
-    name_tag_once(event->tag);
-    name_policy_once(event->policy);
-
-    zod_memlog_write_events(&g_recorder.writer, &sent, 1);
-}
-
-static void report_drops(unsigned long long now_ns) {
-    unsigned long long dropped = memtrack_registry_stats().dropped;
-
-    if (dropped <= g_recorder.dropped_reported) {
-        return;
-    }
-
-    if (zod_memlog_write_drop(&g_recorder.writer, ZOD_MEMLOG_DROP_ALL_THREADS,
-                              dropped - g_recorder.dropped_reported, now_ns) != ZOD_MEMLOG_OK) {
-        return;
-    }
-
-    g_recorder.dropped_reported = dropped;
-}
-
-static bool nothing_owed(void) {
-    return zod_memlog_writer_lost(&g_recorder.writer) == 0 &&
-           memtrack_registry_stats().dropped == g_recorder.dropped_reported;
-}
-
-static void wait_for_sink(void) {
-    const zod_memlog_transport_sink *sink = &g_recorder.writer.policy->sink;
-
-    if (sink->wait) {
-        sink->wait(sink->ctx);
-        return;
-    }
-
-    zod_thread_sleep_ms(ZOD_MEMTRACK_CLOSE_RETRY_MS);
-}
-
-static void settle_debts(void) {
-    unsigned long long deadline_ns = zod_time_ticks_ns() + ZOD_MEMTRACK_CLOSE_WAIT_NS;
-
-    zod_memlog_flush(&g_recorder.writer);
-
-    while (!nothing_owed() && zod_memlog_writer_error(&g_recorder.writer) == ZOD_MEMLOG_OK &&
-           zod_time_ticks_ns() < deadline_ns) {
-        wait_for_sink();
-        report_drops(zod_time_ticks_ns());
-        zod_memlog_flush(&g_recorder.writer);
-    }
-}
-
-zod_memtrack_result memtrack_recorder_open(const zod_memtrack_log_cfg *cfg) {
-    if (!cfg->policy || !cfg->scratch) {
-        return ZOD_MEMTRACK_ERR_ARG;
-    }
-    if (zod_memlog_writer_init(&g_recorder.writer, cfg->policy, cfg->scratch, cfg->scratch_cap) !=
-        ZOD_MEMLOG_OK) {
-        return ZOD_MEMTRACK_ERR_ARG;
-    }
-
-    zod_hash_table_clear(&g_recorder.file_ids);
-    g_recorder.thread_named_count = 0;
-    memset(g_recorder.tag_named, 0, sizeof(g_recorder.tag_named));
-    memset(g_recorder.policy_named, 0, sizeof(g_recorder.policy_named));
-    g_recorder.dropped_reported = 0;
-    g_recorder.unnamed_files    = 0;
-
-    return ZOD_MEMTRACK_OK;
-}
-
-zod_memtrack_result memtrack_recorder_hello(void) {
-    if (zod_memlog_write_hello(&g_recorder.writer, zod_time_ticks_ns(), zod_time_utc_ns()) !=
-        ZOD_MEMLOG_OK) {
-        return ZOD_MEMTRACK_ERR_SYS;
-    }
-
-    g_recorder.running = true;
-
-    return ZOD_MEMTRACK_OK;
-}
-
-bool memtrack_recorder_attached(void) { return g_recorder.running; }
-
-unsigned long long memtrack_recorder_unnamed_files(void) { return g_recorder.unnamed_files; }
-
-zod_memlog_result memtrack_recorder_pump(unsigned long long now_ns) {
-    bool muted = memtrack_mute_begin();
-
-    memtrack_registry_drain(record_event, NULL);
-    report_drops(now_ns);
-    zod_memlog_tick(&g_recorder.writer, now_ns);
-    if (muted) {
-        memtrack_mute_end();
-    }
-
-    return zod_memlog_writer_error(&g_recorder.writer);
-}
-
-zod_memlog_result memtrack_recorder_close(void) {
-    bool muted = memtrack_mute_begin();
-
-    memtrack_registry_drain(record_event, NULL);
-    report_drops(zod_time_ticks_ns());
-    settle_debts();
-    g_recorder.running = false;
-    if (muted) {
-        memtrack_mute_end();
-    }
-
-    return zod_memlog_writer_error(&g_recorder.writer);
-}
 
 #endif
 
@@ -2790,6 +450,533 @@ zod_memtrack_stats memtrack_registry_stats(void) {
 
 #endif
 
+#ifndef ZOD_SYS_MEM_POLICY_REGISTRY_H
+#define ZOD_SYS_MEM_POLICY_REGISTRY_H
+
+#include <stdbool.h>
+
+#define SYS_MEM_AREA_POLICY_NAME "area"
+
+ZOD_INTERNAL bool sys_mem_internal_policy_info(unsigned int id, zod_policy_kind *kind,
+                                               char name[ZOD_POLICY_NAME_MAX]);
+
+#endif
+
+#if ZOD_MEM_HOOKS
+
+    #include <stdint.h>
+    #include <stdio.h>
+    #include <string.h>
+
+    #define UNKNOWN_FILE     0u
+    #define FIRST_FILE_ID    1u
+    #define NAME_CAP         32u
+    #define THREAD_TABLE_CAP 1024u
+    #define TAG_CAP          32u
+    #define POLICY_CAP       (ZOD_POLICY_FIRST_USER + ZOD_POLICY_MAX_USER)
+
+    #ifndef ZOD_MEMTRACK_CLOSE_WAIT_NS
+        #define ZOD_MEMTRACK_CLOSE_WAIT_NS 1000000000ull
+    #endif
+    #ifndef ZOD_MEMTRACK_CLOSE_RETRY_MS
+        #define ZOD_MEMTRACK_CLOSE_RETRY_MS 1u
+    #endif
+
+    #define MEM_TAG(name) #name,
+static const char *const TAG_NAMES[] = {
+
+MEM_TAG(GENERAL)
+MEM_TAG(AREA)
+MEM_TAG(DYNAMIC_ARRAY)
+MEM_TAG(STATIC_ARRAY)
+MEM_TAG(CONFIG)
+};
+    #undef MEM_TAG
+
+    #define TAG_NAME_COUNT (sizeof(TAG_NAMES) / sizeof(TAG_NAMES[0]))
+
+static unsigned int file_hash(unsigned long long pointer) { return zod_hash_u64(pointer); }
+
+static int file_eq(unsigned long long left, unsigned long long right) { return left == right; }
+
+ZOD_HASH_TABLE_DEF(file_ids, unsigned long long, unsigned int, ZOD_MEMTRACK_MAX_FILES, file_hash,
+                   file_eq);
+
+struct target_state {
+    zod_memtrack_writer     writer;
+    zod_hash_table_file_ids file_ids;
+    unsigned int            thread_named[THREAD_TABLE_CAP];
+    unsigned int            thread_named_count;
+    unsigned char           tag_named[TAG_CAP];
+    unsigned char           policy_named[POLICY_CAP];
+    unsigned long long      dropped_reported;
+    unsigned long long      unnamed_files;
+    void (*on_close)(void *ctx);
+    void *on_close_ctx;
+    bool  running;
+};
+
+typedef char
+    target_storage_fits[sizeof(struct target_state) <= sizeof(zod_memtrack_target) ? 1 : -1];
+
+static struct target_state *target_state_of(zod_memtrack_target *target) {
+    return (struct target_state *)(void *)target;
+}
+
+static const struct target_state *target_state_of_const(const zod_memtrack_target *target) {
+    return (const struct target_state *)(const void *)target;
+}
+
+static const char *file_base_name(const char *path) {
+    const char *name = path;
+    size_t      length;
+
+    for (const char *at = path; *at; at++) {
+        if (*at == '/' || *at == '\\') {
+            name = at + 1;
+        }
+    }
+
+    length = strlen(name);
+
+    return length > ZOD_MEMTRACK_MAX_TEXT ? name + (length - ZOD_MEMTRACK_MAX_TEXT) : name;
+}
+
+static unsigned int name_new_file(struct target_state *st, unsigned long long pointer) {
+    unsigned int id = st->file_ids.count + FIRST_FILE_ID;
+
+    if (zod_hash_table_file_ids_put(&st->file_ids, pointer, id) != ZOD_HASH_TABLE_ADDED) {
+        st->unnamed_files++;
+
+        return UNKNOWN_FILE;
+    }
+
+    zod_memtrack_write_file_name(&st->writer, id, file_base_name((const char *)(uintptr_t)pointer));
+
+    return id;
+}
+
+static unsigned int file_id_of(struct target_state *st, unsigned long long pointer) {
+    unsigned int *known;
+
+    if (pointer == 0) {
+        return UNKNOWN_FILE;
+    }
+
+    known = zod_hash_table_file_ids_get(&st->file_ids, pointer);
+    if (known) {
+        return *known;
+    }
+
+    return name_new_file(st, pointer);
+}
+
+static bool find_thread(const struct target_state *st, unsigned int id, size_t *index) {
+    size_t low  = 0;
+    size_t high = st->thread_named_count;
+
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+
+        if (st->thread_named[middle] == id) {
+            *index = middle;
+            return true;
+        }
+        if (st->thread_named[middle] < id) {
+            low = middle + 1;
+            continue;
+        }
+        high = middle;
+    }
+
+    *index = low;
+
+    return false;
+}
+
+static void name_thread_once(struct target_state *st, unsigned int thread) {
+    char   name[NAME_CAP];
+    size_t index;
+
+    if (find_thread(st, thread, &index) || st->thread_named_count >= THREAD_TABLE_CAP) {
+        return;
+    }
+
+    memmove(&st->thread_named[index + 1], &st->thread_named[index],
+            (st->thread_named_count - index) * sizeof(unsigned int));
+    st->thread_named[index] = thread;
+    st->thread_named_count++;
+
+    if (!memtrack_registry_thread_name(thread, name, sizeof(name))) {
+        snprintf(name, sizeof(name), "thread %u", thread);
+    }
+    zod_memtrack_write_thread(&st->writer, thread, name);
+}
+
+static void name_tag_once(struct target_state *st, unsigned int tag) {
+    char name[NAME_CAP];
+
+    if (st->tag_named[tag]) {
+        return;
+    }
+
+    st->tag_named[tag] = 1;
+    if (tag < TAG_NAME_COUNT) {
+        zod_memtrack_write_tag(&st->writer, (unsigned char)tag, TAG_NAMES[tag]);
+        return;
+    }
+
+    snprintf(name, sizeof(name), "tag %u", tag);
+    zod_memtrack_write_tag(&st->writer, (unsigned char)tag, name);
+}
+
+static void name_policy_once(struct target_state *st, unsigned long long id) {
+    zod_policy_kind kind;
+    char            name[ZOD_POLICY_NAME_MAX];
+
+    if (id >= POLICY_CAP || st->policy_named[id]) {
+        return;
+    }
+    if (!sys_mem_internal_policy_info((unsigned int)id, &kind, name)) {
+        return;
+    }
+
+    st->policy_named[id] = 1;
+    zod_memtrack_write_policy(&st->writer, (unsigned int)id, (unsigned char)kind, name);
+}
+
+void memtrack_target_consume(void *ctx, const zod_mem_event *event) {
+    struct target_state *st   = target_state_of(ctx);
+    zod_mem_event        sent = *event;
+
+    if (zod_memtrack_writer_error(&st->writer) != ZOD_MEMTRACK_OK) {
+        return;
+    }
+
+    sent.file = file_id_of(st, event->file);
+    name_thread_once(st, event->thread);
+    name_tag_once(st, event->tag);
+    name_policy_once(st, event->policy);
+
+    zod_memtrack_write_events(&st->writer, &sent, 1);
+}
+
+static void report_drops(struct target_state *st, unsigned long long now_ns) {
+    unsigned long long dropped = memtrack_registry_stats().dropped;
+
+    if (dropped <= st->dropped_reported) {
+        return;
+    }
+
+    if (zod_memtrack_write_drop(&st->writer, ZOD_MEMTRACK_DROP_ALL_THREADS,
+                                dropped - st->dropped_reported, now_ns) != ZOD_MEMTRACK_OK) {
+        return;
+    }
+
+    st->dropped_reported = dropped;
+}
+
+static bool nothing_owed(const struct target_state *st) {
+    return zod_memtrack_writer_lost(&st->writer) == 0 &&
+           memtrack_registry_stats().dropped == st->dropped_reported;
+}
+
+static void wait_for_sink(const struct target_state *st) {
+    const zod_memtrack_transport_sink *sink = &st->writer.policy->sink;
+
+    if (sink->wait) {
+        sink->wait(sink->ctx);
+        return;
+    }
+
+    zod_thread_sleep_ms(ZOD_MEMTRACK_CLOSE_RETRY_MS);
+}
+
+static void settle_debts(struct target_state *st) {
+    unsigned long long deadline_ns = zod_time_ticks_ns() + ZOD_MEMTRACK_CLOSE_WAIT_NS;
+
+    zod_memtrack_flush(&st->writer);
+
+    while (!nothing_owed(st) && zod_memtrack_writer_error(&st->writer) == ZOD_MEMTRACK_OK &&
+           zod_time_ticks_ns() < deadline_ns) {
+        wait_for_sink(st);
+        report_drops(st, zod_time_ticks_ns());
+        zod_memtrack_flush(&st->writer);
+    }
+}
+
+zod_memtrack_result memtrack_target_setup(zod_memtrack_target           *target,
+                                          const zod_memtrack_target_cfg *cfg) {
+    struct target_state *st = target_state_of(target);
+
+    if (!cfg || !cfg->policy || !cfg->scratch) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    memset(st, 0, sizeof(*st));
+    zod_hash_table_clear(&st->file_ids);
+
+    if (zod_memtrack_writer_init(&st->writer, cfg->policy, cfg->scratch, cfg->scratch_cap) !=
+        ZOD_MEMTRACK_OK) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    st->on_close     = cfg->on_close;
+    st->on_close_ctx = cfg->on_close_ctx;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_result memtrack_target_hello(zod_memtrack_target *target) {
+    struct target_state *st = target_state_of(target);
+
+    if (zod_memtrack_write_hello(&st->writer, zod_time_ticks_ns(), zod_time_utc_ns()) !=
+        ZOD_MEMTRACK_OK) {
+        return ZOD_MEMTRACK_ERR_SYS;
+    }
+
+    st->running = true;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+void memtrack_target_tick(zod_memtrack_target *target, unsigned long long now_ns) {
+    struct target_state *st = target_state_of(target);
+
+    report_drops(st, now_ns);
+    zod_memtrack_tick(&st->writer, now_ns);
+}
+
+zod_memtrack_result memtrack_target_finish(zod_memtrack_target *target) {
+    struct target_state *st = target_state_of(target);
+    zod_memtrack_result  result;
+
+    report_drops(st, zod_time_ticks_ns());
+    settle_debts(st);
+    st->running = false;
+
+    result      = zod_memtrack_writer_error(&st->writer);
+    if (st->on_close) {
+        st->on_close(st->on_close_ctx);
+    }
+
+    return result;
+}
+
+zod_memtrack_result zod_memtrack_target_open(zod_memtrack_target           *target,
+                                             const zod_memtrack_target_cfg *cfg) {
+    zod_memtrack_result result;
+    bool                muted;
+
+    if (!target || !cfg) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (!memtrack_tracking_ready() || memtrack_targets_contains(target)) {
+        return ZOD_MEMTRACK_ERR_STATE;
+    }
+    if (memtrack_targets_full()) {
+        return ZOD_MEMTRACK_ERR_SPACE;
+    }
+
+    result = memtrack_target_setup(target, cfg);
+    if (result != ZOD_MEMTRACK_OK) {
+        return result;
+    }
+
+    target_state_of(target)->dropped_reported = memtrack_registry_stats().dropped;
+
+    muted                                     = memtrack_mute_begin();
+    result                                    = memtrack_target_hello(target);
+    if (muted) {
+        memtrack_mute_end();
+    }
+    if (result != ZOD_MEMTRACK_OK) {
+        return result;
+    }
+
+    memtrack_targets_add(target);
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_result zod_memtrack_target_close(zod_memtrack_target *target) {
+    zod_memtrack_result result;
+    bool                muted;
+
+    if (!target || !memtrack_targets_contains(target)) {
+        return ZOD_MEMTRACK_OK;
+    }
+
+    muted = memtrack_mute_begin();
+    memtrack_targets_pump(zod_time_ticks_ns());
+    result = memtrack_target_finish(target);
+    memtrack_targets_remove(target);
+    if (muted) {
+        memtrack_mute_end();
+    }
+
+    return result;
+}
+
+zod_memtrack_target_state zod_memtrack_target_state_of(const zod_memtrack_target *target) {
+    if (!target || !memtrack_targets_contains(target)) {
+        return ZOD_MEMTRACK_TARGET_CLOSED;
+    }
+
+    return zod_memtrack_target_error(target) == ZOD_MEMTRACK_OK ? ZOD_MEMTRACK_TARGET_OPEN
+                                                                : ZOD_MEMTRACK_TARGET_FAILED;
+}
+
+zod_memtrack_result zod_memtrack_target_error(const zod_memtrack_target *target) {
+    return zod_memtrack_writer_error(&target_state_of_const(target)->writer);
+}
+
+unsigned long long zod_memtrack_target_unnamed_files(const zod_memtrack_target *target) {
+    return target_state_of_const(target)->unnamed_files;
+}
+
+#else
+
+zod_memtrack_result zod_memtrack_target_open(zod_memtrack_target           *target,
+                                             const zod_memtrack_target_cfg *cfg) {
+    (void)target;
+    (void)cfg;
+
+    return ZOD_MEMTRACK_ERR_MODE;
+}
+
+zod_memtrack_result zod_memtrack_target_close(zod_memtrack_target *target) {
+    (void)target;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_target_state zod_memtrack_target_state_of(const zod_memtrack_target *target) {
+    (void)target;
+
+    return ZOD_MEMTRACK_TARGET_CLOSED;
+}
+
+zod_memtrack_result zod_memtrack_target_error(const zod_memtrack_target *target) {
+    (void)target;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+unsigned long long zod_memtrack_target_unnamed_files(const zod_memtrack_target *target) {
+    (void)target;
+
+    return 0;
+}
+
+#endif
+
+#if ZOD_MEM_HOOKS
+
+static zod_memtrack_target *g_open_targets[ZOD_MEMTRACK_MAX_TARGETS];
+static unsigned int         g_open_target_count;
+
+bool memtrack_targets_contains(const zod_memtrack_target *target) {
+    for (unsigned int i = 0; i < g_open_target_count; i++) {
+        if (g_open_targets[i] == target) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool memtrack_targets_full(void) { return g_open_target_count >= ZOD_MEMTRACK_MAX_TARGETS; }
+
+void memtrack_targets_add(zod_memtrack_target *target) {
+    g_open_targets[g_open_target_count++] = target;
+}
+
+void memtrack_targets_remove(zod_memtrack_target *target) {
+    for (unsigned int i = 0; i < g_open_target_count; i++) {
+        if (g_open_targets[i] != target) {
+            continue;
+        }
+
+        g_open_target_count--;
+        g_open_targets[i] = g_open_targets[g_open_target_count];
+
+        return;
+    }
+}
+
+unsigned int memtrack_targets_count(void) { return g_open_target_count; }
+
+unsigned long long memtrack_targets_unnamed_files(void) {
+    unsigned long long total = 0;
+
+    for (unsigned int i = 0; i < g_open_target_count; i++) {
+        total += zod_memtrack_target_unnamed_files(g_open_targets[i]);
+    }
+
+    return total;
+}
+
+static void give_to_all(void *ctx, const zod_mem_event *event) {
+    (void)ctx;
+
+    for (unsigned int i = 0; i < g_open_target_count; i++) {
+        memtrack_target_consume(g_open_targets[i], event);
+    }
+}
+
+zod_memtrack_result memtrack_targets_pump(unsigned long long now_ns) {
+    zod_memtrack_result result = ZOD_MEMTRACK_OK;
+    bool                muted  = memtrack_mute_begin();
+
+    memtrack_registry_drain(give_to_all, NULL);
+
+    for (unsigned int i = 0; i < g_open_target_count; i++) {
+        zod_memtrack_result error;
+
+        memtrack_target_tick(g_open_targets[i], now_ns);
+        error = zod_memtrack_target_error(g_open_targets[i]);
+        if (result == ZOD_MEMTRACK_OK) {
+            result = error;
+        }
+    }
+
+    if (muted) {
+        memtrack_mute_end();
+    }
+
+    return result;
+}
+
+zod_memtrack_result memtrack_targets_shutdown(void) {
+    zod_memtrack_result result = ZOD_MEMTRACK_OK;
+    bool                muted;
+
+    if (g_open_target_count == 0) {
+        return ZOD_MEMTRACK_OK;
+    }
+
+    muted = memtrack_mute_begin();
+    memtrack_targets_pump(zod_time_ticks_ns());
+
+    for (unsigned int i = 0; i < g_open_target_count; i++) {
+        zod_memtrack_result closed = memtrack_target_finish(g_open_targets[i]);
+
+        if (result == ZOD_MEMTRACK_OK) {
+            result = closed;
+        }
+    }
+    g_open_target_count = 0;
+
+    if (muted) {
+        memtrack_mute_end();
+    }
+
+    return result;
+}
+
+#endif
+
 #if ZOD_MEM_HOOKS
     #if defined(_WIN32)
 #include <windows.h>
@@ -2874,6 +1061,2527 @@ void memtrack_tls_os_name(char *out, size_t cap) {
 #endif
 
 #include <stddef.h>
+#include <string.h>
+
+#ifndef ZOD_MEMTRACK_PACKED_H
+#define ZOD_MEMTRACK_PACKED_H
+
+#include <stddef.h>
+
+zod_memtrack_result zod_memtrack_packed_encode(const zod_memtrack_wbatch *batch, void *out,
+                                               size_t cap, size_t *out_len);
+
+size_t zod_memtrack_packed_append(unsigned char *out, zod_memtrack_packed_state *state,
+                                  const zod_mem_event *event);
+
+zod_memtrack_result zod_memtrack_packed_count(const unsigned char *body, size_t len, _4byte *count);
+
+void zod_memtrack_packed_begin(zod_memtrack_event_iter *iter);
+
+zod_memtrack_result zod_memtrack_packed_next(zod_memtrack_event_iter *iter, zod_mem_event *out);
+
+#endif
+
+typedef char event_fields_fill_the_record
+    [(8 * 5 + 4 * 3 + 2 + 3 + ZOD_MEMTRACK_PAD_SIZE + 4) == ZOD_MEMTRACK_EVENT_SIZE ? 1 : -1];
+
+#ifndef ZOD_MEMTRACK_EVENT_COPY
+    #if defined(_WIN32) || (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+        #define ZOD_MEMTRACK_EVENT_COPY 1
+    #else
+        #define ZOD_MEMTRACK_EVENT_COPY 0
+    #endif
+#endif
+
+typedef char event_struct_is_the_wire_layout
+    [(sizeof(zod_mem_event) == ZOD_MEMTRACK_EVENT_SIZE && offsetof(zod_mem_event, file) == 32 &&
+      offsetof(zod_mem_event, size) == 40 && offsetof(zod_mem_event, align) == 52 &&
+      offsetof(zod_mem_event, pad_) == 57 && offsetof(zod_mem_event, thread) == 60)
+         ? 1
+         : -1];
+
+size_t zod_memtrack_encode_header(const zod_memtrack_header *header, void *out, size_t cap) {
+    zod_bytes_writer writer = zod_bytes_writer_of(out, cap);
+
+    if (cap < ZOD_MEMTRACK_HEADER_SIZE) {
+        return 0;
+    }
+
+    zod_bytes_put_u8(&writer, header->type);
+    zod_bytes_put_u8(&writer, header->flags);
+    zod_bytes_put_u32(&writer, header->length);
+
+    return writer.len;
+}
+
+zod_memtrack_result zod_memtrack_decode_header(const void *in, size_t len,
+                                               zod_memtrack_header *header) {
+    zod_bytes_reader    reader = zod_bytes_reader_of(in, len);
+    zod_memtrack_header got;
+
+    got.type   = (_1byte)zod_bytes_get_u8(&reader);
+    got.flags  = (_1byte)zod_bytes_get_u8(&reader);
+    got.length = (_4byte)zod_bytes_get_u32(&reader);
+
+    if (reader.underflow) {
+        return ZOD_MEMTRACK_ERR_TRUNC;
+    }
+    if (got.length > ZOD_MEMTRACK_MAX_PAYLOAD) {
+        return ZOD_MEMTRACK_ERR_FORMAT;
+    }
+
+    *header = got;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static void put_event_fields(zod_bytes_writer *writer, const zod_mem_event *event) {
+    zod_bytes_put_u64(writer, event->time_ns);
+    zod_bytes_put_u64(writer, event->ptr);
+    zod_bytes_put_u64(writer, event->old_ptr);
+    zod_bytes_put_u64(writer, event->policy);
+    zod_bytes_put_u64(writer, event->file);
+    zod_bytes_put_u32(writer, event->size);
+    zod_bytes_put_u32(writer, event->old_size);
+    zod_bytes_put_u32(writer, event->line);
+    zod_bytes_put_u16(writer, event->align);
+    zod_bytes_put_u8(writer, event->op);
+    zod_bytes_put_u8(writer, event->tag);
+    zod_bytes_put_u8(writer, event->reason);
+    zod_bytes_put(writer, 0,
+                  ZOD_MEMTRACK_PAD_SIZE);
+    zod_bytes_put_u32(writer, event->thread);
+}
+
+static void put_event(zod_bytes_writer *writer, const zod_mem_event *event) {
+    unsigned char *at;
+
+    if (!ZOD_MEMTRACK_EVENT_COPY) {
+        put_event_fields(writer, event);
+        return;
+    }
+    if (writer->overflow || writer->cap - writer->len < ZOD_MEMTRACK_EVENT_SIZE) {
+        writer->overflow = 1;
+        return;
+    }
+
+    at = writer->p + writer->len;
+    memcpy(at, event, ZOD_MEMTRACK_EVENT_SIZE);
+    memset(at + offsetof(zod_mem_event, pad_), 0, ZOD_MEMTRACK_PAD_SIZE);
+    writer->len += ZOD_MEMTRACK_EVENT_SIZE;
+}
+
+static void get_event_fields(zod_bytes_reader *reader, zod_mem_event *event) {
+    memset(event, 0, sizeof(*event));
+
+    event->time_ns  = (_8byte)zod_bytes_get_u64(reader);
+    event->ptr      = (_8byte)zod_bytes_get_u64(reader);
+    event->old_ptr  = (_8byte)zod_bytes_get_u64(reader);
+    event->policy   = (_8byte)zod_bytes_get_u64(reader);
+    event->file     = (_8byte)zod_bytes_get_u64(reader);
+    event->size     = (_4byte)zod_bytes_get_u32(reader);
+    event->old_size = (_4byte)zod_bytes_get_u32(reader);
+    event->line     = (_4byte)zod_bytes_get_u32(reader);
+    event->align    = (_2byte)zod_bytes_get_u16(reader);
+    event->op       = (_1byte)zod_bytes_get_u8(reader);
+    event->tag      = (_1byte)zod_bytes_get_u8(reader);
+    event->reason   = (_1byte)zod_bytes_get_u8(reader);
+    (void)zod_bytes_get(reader, ZOD_MEMTRACK_PAD_SIZE);
+    event->thread = (_4byte)zod_bytes_get_u32(reader);
+}
+
+static void get_event(zod_bytes_reader *reader, zod_mem_event *event) {
+    if (!ZOD_MEMTRACK_EVENT_COPY) {
+        get_event_fields(reader, event);
+        return;
+    }
+    if (reader->underflow || reader->pos > reader->len ||
+        reader->len - reader->pos < ZOD_MEMTRACK_EVENT_SIZE) {
+        reader->underflow = 1;
+        return;
+    }
+
+    memcpy(event, reader->p + reader->pos, ZOD_MEMTRACK_EVENT_SIZE);
+    memset(event->pad_, 0, sizeof(event->pad_));
+    reader->pos += ZOD_MEMTRACK_EVENT_SIZE;
+}
+
+static zod_memtrack_result encode_hello(const zod_memtrack_hello *hello, void *out, size_t cap,
+                                        size_t *out_len) {
+    zod_bytes_writer writer = zod_bytes_writer_of(out, cap);
+
+    if ((hello->version >> 8) != (ZOD_MEMTRACK_VERSION >> 8) ||
+        hello->byte_order != ZOD_MEMTRACK_LITTLE || hello->event_size != ZOD_MEMTRACK_EVENT_SIZE) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (cap < ZOD_MEMTRACK_HELLO_SIZE) {
+        return ZOD_MEMTRACK_ERR_SPACE;
+    }
+
+    for (size_t i = 0; i < ZOD_MEMTRACK_MAGIC_SIZE; i++) {
+        zod_bytes_put_u8(&writer, (_1byte)ZOD_MEMTRACK_MAGIC[i]);
+    }
+    zod_bytes_put_u16(&writer, hello->version);
+    zod_bytes_put_u8(&writer, hello->byte_order);
+    zod_bytes_put_u8(&writer, hello->event_size);
+    zod_bytes_put_u64(&writer, hello->ticks_base);
+    zod_bytes_put_u64(&writer, hello->utc_base_ns);
+
+    *out_len = writer.len;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result encode_text(const zod_memtrack_text *text, size_t id_size, void *out,
+                                       size_t cap, size_t *out_len) {
+    zod_bytes_writer writer = zod_bytes_writer_of(out, cap);
+
+    if (text->length > ZOD_MEMTRACK_MAX_TEXT || (!text->text && text->length)) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (id_size == ZOD_MEMTRACK_TAG_ID_SIZE && text->id > ZOD_MEMTRACK_TAG_ID_MAX) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (cap < id_size + text->length) {
+        return ZOD_MEMTRACK_ERR_SPACE;
+    }
+
+    zod_bytes_put(&writer, text->id, id_size);
+    zod_bytes_put_bytes(&writer, text->text, text->length);
+
+    *out_len = writer.len;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result encode_policy(const zod_memtrack_policy_text *policy, void *out,
+                                         size_t cap, size_t *out_len) {
+    zod_bytes_writer writer = zod_bytes_writer_of(out, cap);
+
+    if (policy->length > ZOD_MEMTRACK_MAX_TEXT || (!policy->text && policy->length)) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (cap < ZOD_MEMTRACK_POLICY_HEAD_SIZE + policy->length) {
+        return ZOD_MEMTRACK_ERR_SPACE;
+    }
+
+    zod_bytes_put_u32(&writer, policy->id);
+    zod_bytes_put_u8(&writer, policy->kind);
+    zod_bytes_put_bytes(&writer, policy->text, policy->length);
+
+    *out_len = writer.len;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result encode_drop(const zod_memtrack_drop *drop, void *out, size_t cap,
+                                       size_t *out_len) {
+    zod_bytes_writer writer = zod_bytes_writer_of(out, cap);
+
+    if (cap < ZOD_MEMTRACK_DROP_SIZE) {
+        return ZOD_MEMTRACK_ERR_SPACE;
+    }
+
+    zod_bytes_put_u32(&writer, drop->thread);
+    zod_bytes_put_u64(&writer, drop->count);
+    zod_bytes_put_u64(&writer, drop->time_ns);
+
+    *out_len = writer.len;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result encode_events(const zod_memtrack_wbatch *batch, void *out, size_t cap,
+                                         size_t *out_len) {
+    zod_bytes_writer writer = zod_bytes_writer_of(out, cap);
+
+    if ((batch->count > 0 && !batch->events) || batch->count > ZOD_MEMTRACK_MAX_BATCH) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (cap < ZOD_MEMTRACK_COUNT_SIZE + (size_t)batch->count * ZOD_MEMTRACK_EVENT_SIZE) {
+        return ZOD_MEMTRACK_ERR_SPACE;
+    }
+
+    zod_bytes_put(&writer, batch->count, ZOD_MEMTRACK_COUNT_SIZE);
+    for (_4byte i = 0; i < batch->count; i++) {
+        put_event(&writer, &batch->events[i]);
+    }
+
+    *out_len = writer.len;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_result zod_memtrack_encode_message(zod_memtrack_msg_type   type,
+                                                const zod_memtrack_msg *msg, void *out, size_t cap,
+                                                size_t *out_len) {
+    size_t              encoded_len = 0;
+    zod_memtrack_result result      = ZOD_MEMTRACK_ERR_ARG;
+
+    if (out_len) {
+        *out_len = 0;
+    }
+    if (!msg || !out) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    switch (type) {
+        case ZOD_MEMTRACK_MSG_HELLO:
+            result = encode_hello(&msg->hello, out, cap, &encoded_len);
+            break;
+        case ZOD_MEMTRACK_MSG_FILE_NAME:
+            result =
+                encode_text(&msg->text, ZOD_MEMTRACK_FILE_NAME_ID_SIZE, out, cap, &encoded_len);
+            break;
+        case ZOD_MEMTRACK_MSG_TAG:
+            result = encode_text(&msg->text, ZOD_MEMTRACK_TAG_ID_SIZE, out, cap, &encoded_len);
+            break;
+        case ZOD_MEMTRACK_MSG_THREAD:
+            result = encode_text(&msg->text, ZOD_MEMTRACK_THREAD_ID_SIZE, out, cap, &encoded_len);
+            break;
+        case ZOD_MEMTRACK_MSG_EVENT:
+            result = encode_events(&msg->wbatch, out, cap, &encoded_len);
+            break;
+        case ZOD_MEMTRACK_MSG_EVENT_PACKED:
+            result = zod_memtrack_packed_encode(&msg->wbatch, out, cap, &encoded_len);
+            break;
+        case ZOD_MEMTRACK_MSG_POLICY:
+            result = encode_policy(&msg->policy, out, cap, &encoded_len);
+            break;
+        case ZOD_MEMTRACK_MSG_DROP:
+            result = encode_drop(&msg->drop, out, cap, &encoded_len);
+            break;
+        default:
+            break;
+    }
+
+    if (result == ZOD_MEMTRACK_OK && out_len) {
+        *out_len = encoded_len;
+    }
+
+    return result;
+}
+
+static zod_memtrack_result decode_hello(const unsigned char *body, size_t len,
+                                        zod_memtrack_msg *msg) {
+    zod_bytes_reader   reader = zod_bytes_reader_of(body, len);
+    unsigned char      magic[ZOD_MEMTRACK_MAGIC_SIZE];
+    zod_memtrack_hello h;
+
+    for (size_t i = 0; i < ZOD_MEMTRACK_MAGIC_SIZE; i++) {
+        magic[i] = (unsigned char)zod_bytes_get_u8(&reader);
+    }
+    h.version     = (_2byte)zod_bytes_get_u16(&reader);
+    h.byte_order  = (_1byte)zod_bytes_get_u8(&reader);
+    h.event_size  = (_1byte)zod_bytes_get_u8(&reader);
+    h.ticks_base  = (_8byte)zod_bytes_get_u64(&reader);
+    h.utc_base_ns = (_8byte)zod_bytes_get_u64(&reader);
+
+    if (reader.underflow || memcmp(magic, ZOD_MEMTRACK_MAGIC, ZOD_MEMTRACK_MAGIC_SIZE) != 0 ||
+        (h.version >> 8) != (ZOD_MEMTRACK_VERSION >> 8) || h.byte_order != ZOD_MEMTRACK_LITTLE ||
+        h.event_size != ZOD_MEMTRACK_EVENT_SIZE) {
+        return ZOD_MEMTRACK_ERR_FORMAT;
+    }
+
+    msg->hello = h;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result decode_text(const unsigned char *body, size_t len, size_t id_size,
+                                       zod_memtrack_msg *msg) {
+    zod_bytes_reader  reader = zod_bytes_reader_of(body, len);
+    zod_memtrack_text t;
+
+    if (len < id_size || len - id_size > ZOD_MEMTRACK_MAX_TEXT) {
+        return ZOD_MEMTRACK_ERR_FORMAT;
+    }
+
+    t.id      = (_4byte)zod_bytes_get(&reader, id_size);
+    t.text    = (const char *)body + id_size;
+    t.length  = len - id_size;
+
+    msg->text = t;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result decode_policy(const unsigned char *body, size_t len,
+                                         zod_memtrack_msg *msg) {
+    zod_bytes_reader         reader = zod_bytes_reader_of(body, len);
+    zod_memtrack_policy_text p;
+
+    if (len < ZOD_MEMTRACK_POLICY_HEAD_SIZE ||
+        len - ZOD_MEMTRACK_POLICY_HEAD_SIZE > ZOD_MEMTRACK_MAX_TEXT) {
+        return ZOD_MEMTRACK_ERR_FORMAT;
+    }
+
+    p.id        = (_4byte)zod_bytes_get_u32(&reader);
+    p.kind      = (_1byte)zod_bytes_get_u8(&reader);
+    p.text      = (const char *)body + ZOD_MEMTRACK_POLICY_HEAD_SIZE;
+    p.length    = len - ZOD_MEMTRACK_POLICY_HEAD_SIZE;
+
+    msg->policy = p;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result decode_drop(const unsigned char *body, size_t len,
+                                       zod_memtrack_msg *msg) {
+    zod_bytes_reader  reader = zod_bytes_reader_of(body, len);
+    zod_memtrack_drop d;
+
+    d.thread  = (_4byte)zod_bytes_get_u32(&reader);
+    d.count   = (_8byte)zod_bytes_get_u64(&reader);
+    d.time_ns = (_8byte)zod_bytes_get_u64(&reader);
+
+    if (reader.underflow) {
+        return ZOD_MEMTRACK_ERR_FORMAT;
+    }
+
+    msg->drop = d;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result events_count(const unsigned char *body, size_t len, _4byte *count) {
+    zod_bytes_reader reader = zod_bytes_reader_of(body, len);
+    _4byte           got;
+    size_t           rest;
+
+    if (len < ZOD_MEMTRACK_COUNT_SIZE) {
+        return ZOD_MEMTRACK_ERR_FORMAT;
+    }
+
+    got  = (_4byte)zod_bytes_get(&reader, ZOD_MEMTRACK_COUNT_SIZE);
+    rest = len - ZOD_MEMTRACK_COUNT_SIZE;
+
+    if (rest % ZOD_MEMTRACK_EVENT_SIZE != 0 || rest / ZOD_MEMTRACK_EVENT_SIZE != got) {
+        return ZOD_MEMTRACK_ERR_FORMAT;
+    }
+
+    *count = got;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result decode_events(const unsigned char *body, size_t len,
+                                         zod_memtrack_msg *msg) {
+    zod_memtrack_rbatch rb;
+    zod_memtrack_result result = events_count(body, len, &rb.count);
+
+    if (result != ZOD_MEMTRACK_OK) {
+        return result;
+    }
+
+    rb.body     = body;
+    rb.body_len = len;
+    rb.packed   = 0;
+
+    msg->rbatch = rb;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result decode_packed(const unsigned char *body, size_t len,
+                                         zod_memtrack_msg *msg) {
+    zod_memtrack_rbatch rb;
+    zod_memtrack_result result = zod_memtrack_packed_count(body, len, &rb.count);
+
+    if (result != ZOD_MEMTRACK_OK) {
+        return result;
+    }
+
+    rb.body     = body;
+    rb.body_len = len;
+    rb.packed   = 1;
+
+    msg->rbatch = rb;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_result zod_memtrack_decode_message(zod_memtrack_msg_type type, const void *body,
+                                                size_t len, zod_memtrack_msg *msg) {
+    const unsigned char *bytes = (const unsigned char *)body;
+
+    if (!body || !msg) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    switch (type) {
+        case ZOD_MEMTRACK_MSG_HELLO:
+            return decode_hello(bytes, len, msg);
+        case ZOD_MEMTRACK_MSG_FILE_NAME:
+            return decode_text(bytes, len, ZOD_MEMTRACK_FILE_NAME_ID_SIZE, msg);
+        case ZOD_MEMTRACK_MSG_TAG:
+            return decode_text(bytes, len, ZOD_MEMTRACK_TAG_ID_SIZE, msg);
+        case ZOD_MEMTRACK_MSG_THREAD:
+            return decode_text(bytes, len, ZOD_MEMTRACK_THREAD_ID_SIZE, msg);
+        case ZOD_MEMTRACK_MSG_EVENT:
+            return decode_events(bytes, len, msg);
+        case ZOD_MEMTRACK_MSG_EVENT_PACKED:
+            return decode_packed(bytes, len, msg);
+        case ZOD_MEMTRACK_MSG_POLICY:
+            return decode_policy(bytes, len, msg);
+        case ZOD_MEMTRACK_MSG_DROP:
+            return decode_drop(bytes, len, msg);
+        default:
+            return ZOD_MEMTRACK_ERR_ARG;
+    }
+}
+
+static zod_memtrack_result packed_event_at(const zod_memtrack_rbatch *batch, _4byte index,
+                                           zod_mem_event *out) {
+    zod_memtrack_event_iter iter;
+    zod_memtrack_result     result = zod_memtrack_events_begin(&iter, batch);
+
+    for (_4byte skipped = 0; result == ZOD_MEMTRACK_OK && skipped <= index; skipped++) {
+        result = zod_memtrack_events_next(&iter, out);
+    }
+
+    return result;
+}
+
+zod_memtrack_result zod_memtrack_event_at(const zod_memtrack_rbatch *batch, _4byte index,
+                                          zod_mem_event *out) {
+    zod_bytes_reader reader;
+    size_t           offset;
+
+    if (!batch || !batch->body || !out || index >= batch->count) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    if (batch->packed) {
+        return packed_event_at(batch, index, out);
+    }
+
+    offset = ZOD_MEMTRACK_COUNT_SIZE + (size_t)index * ZOD_MEMTRACK_EVENT_SIZE;
+    if (offset > batch->body_len || batch->body_len - offset < ZOD_MEMTRACK_EVENT_SIZE) {
+        return ZOD_MEMTRACK_ERR_FORMAT;
+    }
+
+    reader     = zod_bytes_reader_of(batch->body, batch->body_len);
+    reader.pos = offset;
+    get_event(&reader, out);
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_result zod_memtrack_events_begin(zod_memtrack_event_iter   *iter,
+                                              const zod_memtrack_rbatch *batch) {
+    if (!iter || !batch || !batch->body) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    iter->body      = (const unsigned char *)batch->body;
+    iter->body_len  = batch->body_len;
+    iter->remaining = batch->count;
+    iter->packed    = batch->packed;
+    iter->pos       = ZOD_MEMTRACK_COUNT_SIZE;
+
+    if (iter->packed) {
+        zod_memtrack_packed_begin(iter);
+    }
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result wide_next(zod_memtrack_event_iter *iter, zod_mem_event *out) {
+    zod_bytes_reader reader;
+
+    if (iter->body_len - iter->pos < ZOD_MEMTRACK_EVENT_SIZE) {
+        return ZOD_MEMTRACK_ERR_FORMAT;
+    }
+
+    reader     = zod_bytes_reader_of(iter->body, iter->body_len);
+    reader.pos = iter->pos;
+    get_event(&reader, out);
+    iter->pos = reader.pos;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_result zod_memtrack_events_next(zod_memtrack_event_iter *iter, zod_mem_event *out) {
+    zod_memtrack_result result;
+
+    if (!iter || !out) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (iter->remaining == 0) {
+        return iter->pos == iter->body_len ? ZOD_MEMTRACK_END : ZOD_MEMTRACK_ERR_FORMAT;
+    }
+
+    result = iter->packed ? zod_memtrack_packed_next(iter, out) : wide_next(iter, out);
+    if (result == ZOD_MEMTRACK_OK) {
+        iter->remaining--;
+    }
+
+    return result;
+}
+
+#include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+enum {
+    FLAG_OP_MASK     = 0x0F,
+    FLAG_HAS_OLD     = 0x10,
+    FLAG_HAS_REASON  = 0x20,
+    FLAG_NEW_THREAD  = 0x40,
+    FLAG_NEW_POLICY  = 0x80,
+    VARINT_MORE      = 0x80,
+    VARINT_BITS      = 7,
+    VARINT_PAYLOAD   = 0x7F,
+    VARINT_MAX_BYTES = 10,
+    VARINT_LAST_BYTE = 1,
+    WORD_BITS        = 63,
+};
+
+static void put_varint(zod_bytes_writer *writer, _8byte value) {
+    while (value >= VARINT_MORE) {
+        zod_bytes_put_u8(writer, (_8byte)((value & VARINT_PAYLOAD) | VARINT_MORE));
+        value >>= VARINT_BITS;
+    }
+    zod_bytes_put_u8(writer, value);
+}
+
+static _8byte zigzag(_8byte delta) { return (delta << 1) ^ (0 - (delta >> WORD_BITS)); }
+
+static _8byte unzigzag(_8byte coded) { return (coded >> 1) ^ (0 - (coded & 1)); }
+
+static void packed_put_event(zod_bytes_writer *writer, const zod_mem_event *event,
+                             zod_memtrack_packed_state *state) {
+    _8byte flags = event->op;
+
+    flags |= (event->old_ptr || event->old_size) ? FLAG_HAS_OLD : 0;
+    flags |= event->reason ? FLAG_HAS_REASON : 0;
+    flags |= event->thread != state->thread ? FLAG_NEW_THREAD : 0;
+    flags |= event->policy != state->policy ? FLAG_NEW_POLICY : 0;
+
+    zod_bytes_put_u8(writer, flags);
+    put_varint(writer, zigzag(event->time_ns - state->time_ns));
+    put_varint(writer, event->ptr);
+    put_varint(writer, event->size);
+    put_varint(writer, event->file);
+    put_varint(writer, event->line);
+    put_varint(writer, event->align);
+    zod_bytes_put_u8(writer, event->tag);
+
+    if (flags & FLAG_NEW_THREAD) {
+        put_varint(writer, event->thread);
+    }
+    if (flags & FLAG_NEW_POLICY) {
+        zod_bytes_put_u64(writer, event->policy);
+    }
+    if (flags & FLAG_HAS_OLD) {
+        put_varint(writer, event->old_ptr);
+        put_varint(writer, event->old_size);
+    }
+    if (flags & FLAG_HAS_REASON) {
+        zod_bytes_put_u8(writer, event->reason);
+    }
+
+    state->time_ns = event->time_ns;
+    state->thread  = event->thread;
+    state->policy  = event->policy;
+}
+
+size_t zod_memtrack_packed_append(unsigned char *out, zod_memtrack_packed_state *state,
+                                  const zod_mem_event *event) {
+    zod_bytes_writer writer = zod_bytes_writer_of(out, ZOD_MEMTRACK_PACKED_EVENT_MAX);
+
+    packed_put_event(&writer, event, state);
+
+    return writer.len;
+}
+
+zod_memtrack_result zod_memtrack_packed_encode(const zod_memtrack_wbatch *batch, void *out,
+                                               size_t cap, size_t *out_len) {
+    zod_bytes_writer          writer = zod_bytes_writer_of(out, cap);
+    zod_memtrack_packed_state state  = { 0, 0, 0 };
+
+    if (batch->count > 0 && !batch->events) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    for (_4byte i = 0; i < batch->count; i++) {
+        if (batch->events[i].op > ZOD_MEMTRACK_PACKED_MAX_OP) {
+            return ZOD_MEMTRACK_ERR_ARG;
+        }
+    }
+
+    state.time_ns = batch->count > 0 ? batch->events[0].time_ns : 0;
+
+    zod_bytes_put(&writer, batch->count, ZOD_MEMTRACK_COUNT_SIZE);
+    zod_bytes_put_u64(&writer, state.time_ns);
+    for (_4byte i = 0; i < batch->count; i++) {
+        packed_put_event(&writer, &batch->events[i], &state);
+    }
+
+    if (writer.overflow) {
+        return ZOD_MEMTRACK_ERR_SPACE;
+    }
+    *out_len = writer.len;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_result zod_memtrack_packed_count(const unsigned char *body, size_t len,
+                                              _4byte *count) {
+    zod_bytes_reader reader = zod_bytes_reader_of(body, len);
+    _4byte           got;
+
+    if (len < ZOD_MEMTRACK_PACKED_HEAD_SIZE) {
+        return ZOD_MEMTRACK_ERR_FORMAT;
+    }
+
+    got = (_4byte)zod_bytes_get(&reader, ZOD_MEMTRACK_COUNT_SIZE);
+    if (got > (len - ZOD_MEMTRACK_PACKED_HEAD_SIZE) / ZOD_MEMTRACK_PACKED_EVENT_MIN) {
+        return ZOD_MEMTRACK_ERR_FORMAT;
+    }
+
+    *count = got;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+void zod_memtrack_packed_begin(zod_memtrack_event_iter *iter) {
+    zod_bytes_reader reader = zod_bytes_reader_of(iter->body, iter->body_len);
+
+    reader.pos              = ZOD_MEMTRACK_COUNT_SIZE;
+    iter->time_ns           = zod_bytes_get_u64(&reader);
+    iter->pos               = ZOD_MEMTRACK_PACKED_HEAD_SIZE;
+    iter->policy            = 0;
+    iter->thread            = 0;
+}
+
+typedef struct cursor {
+    const unsigned char *at;
+    const unsigned char *end;
+} cursor;
+
+static int get_byte(cursor *cur, _8byte *out) {
+    if (cur->at >= cur->end) {
+        return 0;
+    }
+    *out = *cur->at++;
+
+    return 1;
+}
+
+static int get_varint_long(cursor *cur, _8byte first, _8byte *out) {
+    _8byte value = first & VARINT_PAYLOAD;
+
+    for (unsigned int index = 1; index < VARINT_MAX_BYTES; index++) {
+        _8byte byte;
+
+        if (!get_byte(cur, &byte)) {
+            return 0;
+        }
+        if (index == VARINT_MAX_BYTES - 1 && byte > VARINT_LAST_BYTE) {
+            return 0;
+        }
+
+        value |= (byte & VARINT_PAYLOAD) << (index * VARINT_BITS);
+        if (!(byte & VARINT_MORE)) {
+            *out = value;
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static int get_varint(cursor *cur, _8byte *out) {
+    _8byte first;
+
+    if (!get_byte(cur, &first)) {
+        return 0;
+    }
+    if (!(first & VARINT_MORE)) {
+        *out = first;
+        return 1;
+    }
+
+    return get_varint_long(cur, first, out);
+}
+
+static int get_narrow(cursor *cur, _8byte limit, _8byte *out) {
+    return get_varint(cur, out) && *out <= limit;
+}
+
+static int get_policy(cursor *cur, _8byte *out) {
+    _8byte value = 0;
+
+    if (cur->end - cur->at < (ptrdiff_t)sizeof(value)) {
+        return 0;
+    }
+    for (unsigned int index = 0; index < sizeof(value); index++) {
+        value |= (_8byte)cur->at[index] << (index * CHAR_BIT);
+    }
+    cur->at += sizeof(value);
+    *out = value;
+
+    return 1;
+}
+
+static int get_optional(cursor *cur, zod_memtrack_event_iter *iter, _8byte flags,
+                        zod_mem_event *event) {
+    _8byte value;
+
+    if (flags & FLAG_NEW_THREAD) {
+        if (!get_narrow(cur, UINT32_MAX, &value)) {
+            return 0;
+        }
+        iter->thread = (_4byte)value;
+    }
+    if ((flags & FLAG_NEW_POLICY) && !get_policy(cur, &iter->policy)) {
+        return 0;
+    }
+    if (flags & FLAG_HAS_OLD) {
+        if (!get_varint(cur, &event->old_ptr) || !get_narrow(cur, UINT32_MAX, &value)) {
+            return 0;
+        }
+        event->old_size = (_4byte)value;
+    }
+    if (flags & FLAG_HAS_REASON) {
+        if (!get_byte(cur, &value)) {
+            return 0;
+        }
+        event->reason = (_1byte)value;
+    }
+
+    return 1;
+}
+
+static int packed_get_event(cursor *cur, zod_memtrack_event_iter *iter, zod_mem_event *event) {
+    _8byte flags;
+    _8byte value;
+
+    if (!get_byte(cur, &flags) || !get_varint(cur, &value)) {
+        return 0;
+    }
+    iter->time_ns += unzigzag(value);
+    event->time_ns = iter->time_ns;
+    event->op      = (_1byte)(flags & FLAG_OP_MASK);
+
+    if (!get_varint(cur, &event->ptr) || !get_narrow(cur, UINT32_MAX, &value)) {
+        return 0;
+    }
+    event->size = (_4byte)value;
+
+    if (!get_varint(cur, &event->file) || !get_narrow(cur, UINT32_MAX, &value)) {
+        return 0;
+    }
+    event->line = (_4byte)value;
+
+    if (!get_narrow(cur, UINT16_MAX, &value)) {
+        return 0;
+    }
+    event->align = (_2byte)value;
+
+    if (!get_byte(cur, &value)) {
+        return 0;
+    }
+    event->tag = (_1byte)value;
+
+    return get_optional(cur, iter, flags, event);
+}
+
+zod_memtrack_result zod_memtrack_packed_next(zod_memtrack_event_iter *iter, zod_mem_event *out) {
+    cursor cur = { iter->body + iter->pos, iter->body + iter->body_len };
+    int    good;
+
+    out->old_ptr  = 0;
+    out->old_size = 0;
+    out->reason   = 0;
+    memset(out->pad_, 0, sizeof(out->pad_));
+
+    good      = packed_get_event(&cur, iter, out);
+    iter->pos = (size_t)(cur.at - iter->body);
+    if (!good) {
+        return ZOD_MEMTRACK_ERR_FORMAT;
+    }
+
+    out->thread = iter->thread;
+    out->policy = iter->policy;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+#include <string.h>
+
+static zod_memtrack_result reader_fail(zod_memtrack_reader *reader, zod_memtrack_result result) {
+    reader->error = result;
+
+    return result;
+}
+
+static bool is_known(unsigned type) {
+    return (type >= ZOD_MEMTRACK_MSG_HELLO && type <= ZOD_MEMTRACK_MSG_DROP) ||
+           type == ZOD_MEMTRACK_MSG_EVENT_PACKED || type == ZOD_MEMTRACK_MSG_POLICY;
+}
+
+static void drop_last_message(zod_memtrack_reader *reader) {
+    if (reader->last_len == 0) {
+        return;
+    }
+
+    reader->start += reader->last_len;
+    reader->held_bytes -= reader->last_len;
+    reader->last_len = 0;
+
+    if (reader->held_bytes == 0) {
+        reader->start = 0;
+    }
+}
+
+static void compact_for(zod_memtrack_reader *reader, size_t want) {
+    if (reader->start == 0 || reader->start + want <= reader->storage_cap) {
+        return;
+    }
+
+    memmove(reader->storage, reader->storage + reader->start, reader->held_bytes);
+    reader->start = 0;
+}
+
+static zod_memtrack_result reader_fill(zod_memtrack_reader *reader, size_t want) {
+    const zod_memtrack_transport_source *source = &reader->source;
+
+    compact_for(reader, want);
+
+    while (reader->held_bytes < want) {
+        size_t              end = reader->start + reader->held_bytes;
+        size_t              got = 0;
+        zod_memtrack_result result =
+            source->read(source->ctx, reader->storage + end, reader->storage_cap - end, &got);
+
+        reader->held_bytes += got;
+
+        if (result == ZOD_MEMTRACK_OK) {
+            continue;
+        }
+        if (result == ZOD_MEMTRACK_AGAIN) {
+            return ZOD_MEMTRACK_AGAIN;
+        }
+        if (result == ZOD_MEMTRACK_END) {
+            return reader->held_bytes == 0 ? ZOD_MEMTRACK_END : ZOD_MEMTRACK_ERR_TRUNC;
+        }
+
+        return ZOD_MEMTRACK_ERR_IO;
+    }
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result reader_settle(zod_memtrack_reader *reader, zod_memtrack_result result) {
+    if (result == ZOD_MEMTRACK_OK || result == ZOD_MEMTRACK_AGAIN) {
+        return result;
+    }
+
+    return reader_fail(reader, result);
+}
+
+zod_memtrack_result zod_memtrack_reader_init(zod_memtrack_reader                 *reader,
+                                             const zod_memtrack_transport_source *source,
+                                             void *storage, size_t storage_cap) {
+    if (!reader || !source || !source->read || !storage ||
+        storage_cap < ZOD_MEMTRACK_READER_BUF_MIN) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    memset(reader, 0, sizeof(*reader));
+    reader->source      = *source;
+    reader->storage     = (unsigned char *)storage;
+    reader->storage_cap = storage_cap;
+    reader->error       = ZOD_MEMTRACK_OK;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_result zod_memtrack_next(zod_memtrack_reader *reader, zod_memtrack_msg_type *type,
+                                      zod_memtrack_msg *msg) {
+    if (!reader || !type || !msg) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (reader->error != ZOD_MEMTRACK_OK) {
+        return reader->error;
+    }
+
+    drop_last_message(reader);
+
+    for (;;) {
+        zod_memtrack_header header;
+        zod_memtrack_result result;
+        size_t              total;
+
+        result = reader_fill(reader, ZOD_MEMTRACK_HEADER_SIZE);
+        if (result != ZOD_MEMTRACK_OK) {
+            return reader_settle(reader, result);
+        }
+
+        result = zod_memtrack_decode_header(reader->storage + reader->start, reader->held_bytes,
+                                            &header);
+        if (result != ZOD_MEMTRACK_OK) {
+            return reader_fail(reader, ZOD_MEMTRACK_ERR_FORMAT);
+        }
+
+        total = ZOD_MEMTRACK_HEADER_SIZE + (size_t)header.length;
+        if (total > reader->storage_cap) {
+            return reader_fail(reader, ZOD_MEMTRACK_ERR_SPACE);
+        }
+
+        result = reader_fill(reader, total);
+        if (result == ZOD_MEMTRACK_END) {
+            result = ZOD_MEMTRACK_ERR_TRUNC;
+        }
+        if (result != ZOD_MEMTRACK_OK) {
+            return reader_settle(reader, result);
+        }
+
+        if (!reader->hello_seen && header.type != ZOD_MEMTRACK_MSG_HELLO) {
+            return reader_fail(reader, ZOD_MEMTRACK_ERR_FORMAT);
+        }
+        if (reader->hello_seen && header.type == ZOD_MEMTRACK_MSG_HELLO) {
+            return reader_fail(reader, ZOD_MEMTRACK_ERR_FORMAT);
+        }
+
+        reader->last_len = total;
+
+        if (!is_known(header.type)) {
+            drop_last_message(reader);
+            continue;
+        }
+
+        result = zod_memtrack_decode_message(
+            (zod_memtrack_msg_type)header.type,
+            reader->storage + reader->start + ZOD_MEMTRACK_HEADER_SIZE, header.length, msg);
+        if (result != ZOD_MEMTRACK_OK) {
+            return reader_fail(reader, ZOD_MEMTRACK_ERR_FORMAT);
+        }
+
+        reader->hello_seen = true;
+        *type              = (zod_memtrack_msg_type)header.type;
+        if (header.type == ZOD_MEMTRACK_MSG_EVENT_PACKED) {
+            *type =
+                ZOD_MEMTRACK_MSG_EVENT;
+        }
+
+        return ZOD_MEMTRACK_OK;
+    }
+}
+
+#include <string.h>
+
+#define ONE_EVENT (ZOD_MEMTRACK_COUNT_SIZE + ZOD_MEMTRACK_EVENT_SIZE)
+#define BODY_MAX                     \
+    (ZOD_MEMTRACK_POLICY_HEAD_SIZE + \
+     ZOD_MEMTRACK_MAX_TEXT)
+#define RECORD_MAX (ZOD_MEMTRACK_HEADER_SIZE + BODY_MAX)
+
+static zod_memtrack_result fail(zod_memtrack_writer *writer, zod_memtrack_result result) {
+    if (writer->error == ZOD_MEMTRACK_OK) {
+        writer->error = result;
+    }
+
+    return writer->error;
+}
+
+static zod_memtrack_result try_write(zod_memtrack_writer *writer, const void *bytes, size_t len) {
+    const zod_memtrack_transport_sink *sink    = &writer->policy->sink;
+    u64                                started = 0;
+
+    for (;;) {
+        zod_memtrack_result result = sink->write(sink->ctx, bytes, len);
+
+        if (result != ZOD_MEMTRACK_ERR_SINK ||
+            writer->policy->overflow != ZOD_MEMTRACK_OVERFLOW_BLOCK) {
+            return result;
+        }
+
+        if (writer->policy->max_block_ns != ZOD_MEMTRACK_NEVER) {
+            started = started ? started : zod_time_ticks_ns();
+            if (zod_time_ticks_ns() - started >= writer->policy->max_block_ns) {
+                return result;
+            }
+        }
+        if (sink->wait) {
+            sink->wait(sink->ctx);
+        }
+    }
+}
+
+static void pay_loss(zod_memtrack_writer *writer) {
+    unsigned char       record[ZOD_MEMTRACK_HEADER_SIZE + 20u];
+    zod_memtrack_msg    msg;
+    zod_memtrack_header header;
+    size_t              body = 0;
+    zod_memtrack_result result;
+
+    if (writer->lost_events == 0) {
+        return;
+    }
+
+    msg.drop.thread  = ZOD_MEMTRACK_DROP_ALL_THREADS;
+    msg.drop.count   = writer->lost_events;
+    msg.drop.time_ns = writer->lost_first_ns;
+    zod_memtrack_encode_message(ZOD_MEMTRACK_MSG_DROP, &msg, record + ZOD_MEMTRACK_HEADER_SIZE,
+                                sizeof(record) - ZOD_MEMTRACK_HEADER_SIZE, &body);
+
+    header.type   = ZOD_MEMTRACK_MSG_DROP;
+    header.flags  = 0;
+    header.length = (u32)body;
+    zod_memtrack_encode_header(&header, record, ZOD_MEMTRACK_HEADER_SIZE);
+
+    result = try_write(writer, record, ZOD_MEMTRACK_HEADER_SIZE + body);
+    if (result == ZOD_MEMTRACK_OK) {
+        writer->lost_events = 0;
+        return;
+    }
+    if (result != ZOD_MEMTRACK_ERR_SINK) {
+        fail(writer, result);
+    }
+}
+
+static zod_memtrack_result deliver(zod_memtrack_writer *writer, const void *bytes, size_t len,
+                                   u32 events, u64 first_ns) {
+    zod_memtrack_result result;
+
+    pay_loss(writer);
+    if (writer->error != ZOD_MEMTRACK_OK) {
+        return writer->error;
+    }
+
+    result = try_write(writer, bytes, len);
+    if (result == ZOD_MEMTRACK_OK) {
+        return ZOD_MEMTRACK_OK;
+    }
+    if (result != ZOD_MEMTRACK_ERR_SINK) {
+        return fail(writer, result);
+    }
+
+    if (writer->policy->overflow == ZOD_MEMTRACK_OVERFLOW_FAIL) {
+        return fail(writer, result);
+    }
+    if (events == 0) {
+        return result;
+    }
+
+    if (writer->lost_events == 0) {
+        writer->lost_first_ns = first_ns;
+    }
+    writer->lost_events += events;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static int is_packed(const zod_memtrack_writer *writer) {
+    return writer->policy->event_format == ZOD_MEMTRACK_FORMAT_PACKED;
+}
+
+static size_t body_bytes(const zod_memtrack_writer *writer) {
+    if (is_packed(writer)) {
+        return writer->pending_bytes;
+    }
+
+    return ZOD_MEMTRACK_COUNT_SIZE + (size_t)writer->pending_events * ZOD_MEMTRACK_EVENT_SIZE;
+}
+
+static zod_memtrack_result flush_events(zod_memtrack_writer *writer) {
+    zod_memtrack_header header;
+    zod_bytes_writer    count_field;
+    u32                 events = writer->pending_events;
+
+    if (events == 0) {
+        return writer->error;
+    }
+
+    header.type   = is_packed(writer) ? ZOD_MEMTRACK_MSG_EVENT_PACKED : ZOD_MEMTRACK_MSG_EVENT;
+    header.flags  = 0;
+    header.length = (u32)body_bytes(writer);
+    zod_memtrack_encode_header(&header, writer->scratch, ZOD_MEMTRACK_HEADER_SIZE);
+
+    count_field =
+        zod_bytes_writer_of(writer->scratch + ZOD_MEMTRACK_HEADER_SIZE, ZOD_MEMTRACK_COUNT_SIZE);
+    zod_bytes_put_u32(&count_field, events);
+
+    writer->pending_events = 0;
+
+    return deliver(writer, writer->scratch, ZOD_MEMTRACK_HEADER_SIZE + header.length, events,
+                   writer->oldest_pending_ns);
+}
+
+static void append_packed(zod_memtrack_writer *writer, const zod_mem_event *event) {
+    unsigned char *body = writer->scratch + ZOD_MEMTRACK_HEADER_SIZE;
+
+    if (writer->pending_events == 0) {
+        zod_bytes_writer base =
+            zod_bytes_writer_of(body + ZOD_MEMTRACK_COUNT_SIZE, ZOD_MEMTRACK_PACKED_BASE_SIZE);
+
+        zod_bytes_put_u64(&base, event->time_ns);
+        memset(&writer->packed_state, 0, sizeof(writer->packed_state));
+        writer->packed_state.time_ns = event->time_ns;
+        writer->pending_bytes        = ZOD_MEMTRACK_PACKED_HEAD_SIZE;
+        writer->oldest_pending_ns    = event->time_ns;
+    }
+
+    writer->pending_bytes +=
+        zod_memtrack_packed_append(body + writer->pending_bytes, &writer->packed_state, event);
+    writer->pending_events++;
+}
+
+static void append_event(zod_memtrack_writer *writer, const zod_mem_event *event) {
+    unsigned char one_event[ONE_EVENT];
+
+    if (is_packed(writer)) {
+        append_packed(writer, event);
+        return;
+    }
+
+    zod_memtrack_msg msg;
+    size_t           encoded = 0;
+
+    msg.wbatch.events        = event;
+    msg.wbatch.count         = 1;
+    zod_memtrack_encode_message(ZOD_MEMTRACK_MSG_EVENT, &msg, one_event, sizeof(one_event),
+                                &encoded);
+
+    memcpy(writer->scratch + ZOD_MEMTRACK_EVENT_OFFSET +
+               (size_t)writer->pending_events * ZOD_MEMTRACK_EVENT_SIZE,
+           one_event + ZOD_MEMTRACK_COUNT_SIZE, ZOD_MEMTRACK_EVENT_SIZE);
+
+    if (writer->pending_events == 0) {
+        writer->oldest_pending_ns = event->time_ns;
+    }
+    writer->pending_events++;
+}
+
+static zod_memtrack_result send_control(zod_memtrack_writer *writer, zod_memtrack_msg_type type,
+                                        const zod_memtrack_msg *msg) {
+    unsigned char       record[RECORD_MAX];
+    zod_memtrack_header header;
+    size_t              body = 0;
+    zod_memtrack_result result;
+
+    if (!writer) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (writer->error != ZOD_MEMTRACK_OK) {
+        return writer->error;
+    }
+
+    result = zod_memtrack_encode_message(type, msg, record + ZOD_MEMTRACK_HEADER_SIZE,
+                                         sizeof(record) - ZOD_MEMTRACK_HEADER_SIZE, &body);
+    if (result != ZOD_MEMTRACK_OK) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    if (flush_events(writer) != ZOD_MEMTRACK_OK) {
+        return writer->error;
+    }
+
+    header.type   = (u8)type;
+    header.flags  = 0;
+    header.length = (u32)body;
+    zod_memtrack_encode_header(&header, record, ZOD_MEMTRACK_HEADER_SIZE);
+
+    return deliver(writer, record, ZOD_MEMTRACK_HEADER_SIZE + body, 0, 0);
+}
+
+static size_t text_length(const char *text) {
+    size_t length = 0;
+
+    while (length <= ZOD_MEMTRACK_MAX_TEXT && text[length] != '\0') {
+        length++;
+    }
+
+    return length;
+}
+
+static zod_memtrack_result send_text(zod_memtrack_writer *writer, zod_memtrack_msg_type type,
+                                     u32 id, const char *text) {
+    zod_memtrack_msg msg;
+
+    if (!text) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    msg.text.id     = id;
+    msg.text.text   = text;
+    msg.text.length = text_length(text);
+
+    return send_control(writer, type, &msg);
+}
+
+zod_memtrack_result zod_memtrack_write_hello(zod_memtrack_writer *writer, u64 ticks_base,
+                                             u64 utc_base_ns) {
+    zod_memtrack_msg msg;
+
+    msg.hello.version     = ZOD_MEMTRACK_VERSION;
+    msg.hello.byte_order  = ZOD_MEMTRACK_LITTLE;
+    msg.hello.event_size  = ZOD_MEMTRACK_EVENT_SIZE;
+    msg.hello.ticks_base  = ticks_base;
+    msg.hello.utc_base_ns = utc_base_ns;
+
+    return send_control(writer, ZOD_MEMTRACK_MSG_HELLO, &msg);
+}
+
+zod_memtrack_result zod_memtrack_write_file_name(zod_memtrack_writer *writer, u32 id,
+                                                 const char *text) {
+    return send_text(writer, ZOD_MEMTRACK_MSG_FILE_NAME, id, text);
+}
+
+zod_memtrack_result zod_memtrack_write_tag(zod_memtrack_writer *writer, u8 id, const char *text) {
+    return send_text(writer, ZOD_MEMTRACK_MSG_TAG, id, text);
+}
+
+zod_memtrack_result zod_memtrack_write_thread(zod_memtrack_writer *writer, u32 index,
+                                              const char *text) {
+    return send_text(writer, ZOD_MEMTRACK_MSG_THREAD, index, text);
+}
+
+zod_memtrack_result zod_memtrack_write_policy(zod_memtrack_writer *writer, u32 id, u8 kind,
+                                              const char *text) {
+    zod_memtrack_msg message;
+
+    if (!text) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    message.policy.id     = id;
+    message.policy.kind   = kind;
+    message.policy.text   = text;
+    message.policy.length = text_length(text);
+
+    return send_control(writer, ZOD_MEMTRACK_MSG_POLICY, &message);
+}
+
+zod_memtrack_result zod_memtrack_write_drop(zod_memtrack_writer *writer, u32 thread, u64 count,
+                                            u64 time_ns) {
+    zod_memtrack_msg msg;
+
+    msg.drop.thread  = thread;
+    msg.drop.count   = count;
+    msg.drop.time_ns = time_ns;
+
+    return send_control(writer, ZOD_MEMTRACK_MSG_DROP, &msg);
+}
+
+static int scratch_fits(const zod_memtrack_writer_policy *policy, size_t scratch_cap) {
+    u32 max_events = policy->flush.max_events;
+
+    if (policy->event_format == ZOD_MEMTRACK_FORMAT_WIDE) {
+        return scratch_cap >= ZOD_MEMTRACK_SCRATCH_SIZE(max_events);
+    }
+    if (policy->event_format != ZOD_MEMTRACK_FORMAT_PACKED) {
+        return 0;
+    }
+
+    return ZOD_MEMTRACK_PACKED_SCRATCH_SIZE(max_events) - ZOD_MEMTRACK_HEADER_SIZE <=
+               ZOD_MEMTRACK_MAX_PAYLOAD &&
+           scratch_cap >= ZOD_MEMTRACK_PACKED_SCRATCH_SIZE(max_events);
+}
+
+zod_memtrack_result zod_memtrack_writer_init(zod_memtrack_writer              *writer,
+                                             const zod_memtrack_writer_policy *policy,
+                                             void *scratch, size_t scratch_cap) {
+    if (!writer || !policy || !scratch || !policy->sink.write) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (policy->flush.max_events == 0 || policy->flush.max_events > ZOD_MEMTRACK_MAX_BATCH) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (!scratch_fits(policy, scratch_cap)) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    memset(writer, 0, sizeof(*writer));
+    writer->policy      = policy;
+    writer->scratch     = (unsigned char *)scratch;
+    writer->scratch_cap = scratch_cap;
+    writer->error       = ZOD_MEMTRACK_OK;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_result zod_memtrack_write_events(zod_memtrack_writer *writer,
+                                              const zod_mem_event *events, u32 count) {
+    const zod_memtrack_flush_rule *rule;
+
+    if (!writer || (count > 0 && !events)) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    rule = &writer->policy->flush;
+
+    for (u32 i = 0; is_packed(writer) && i < count; i++) {
+        if (events[i].op > ZOD_MEMTRACK_PACKED_MAX_OP) {
+            return ZOD_MEMTRACK_ERR_ARG;
+        }
+    }
+
+    for (u32 i = 0; i < count; i++) {
+        if (writer->error != ZOD_MEMTRACK_OK) {
+            return writer->error;
+        }
+
+        append_event(writer, &events[i]);
+
+        if (writer->pending_events >= rule->max_events || body_bytes(writer) >= rule->max_bytes) {
+            flush_events(writer);
+        }
+    }
+
+    return writer->error;
+}
+
+zod_memtrack_result zod_memtrack_tick(zod_memtrack_writer *writer, u64 now_ns) {
+    u64 age;
+
+    if (!writer) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (writer->error != ZOD_MEMTRACK_OK || writer->pending_events == 0) {
+        return writer->error;
+    }
+
+    age = now_ns > writer->oldest_pending_ns ? now_ns - writer->oldest_pending_ns : 0;
+    if (age >= writer->policy->flush.max_latency_ns) {
+        flush_events(writer);
+    }
+
+    return writer->error;
+}
+
+zod_memtrack_result zod_memtrack_flush(zod_memtrack_writer *writer) {
+    const zod_memtrack_transport_sink *sink;
+    zod_memtrack_result                result;
+
+    if (!writer) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (writer->error != ZOD_MEMTRACK_OK) {
+        return writer->error;
+    }
+
+    flush_events(writer);
+    pay_loss(writer);
+    if (writer->error != ZOD_MEMTRACK_OK) {
+        return writer->error;
+    }
+
+    sink = &writer->policy->sink;
+    if (sink->flush) {
+        result = sink->flush(sink->ctx);
+        if (result != ZOD_MEMTRACK_OK) {
+            return fail(writer, result);
+        }
+    }
+
+    return writer->error;
+}
+
+zod_memtrack_result zod_memtrack_writer_error(const zod_memtrack_writer *writer) {
+    return writer ? writer->error : ZOD_MEMTRACK_ERR_ARG;
+}
+
+u64 zod_memtrack_writer_lost(const zod_memtrack_writer *writer) {
+    return writer ? writer->lost_events : 0;
+}
+
+static zod_memtrack_result file_write(void *ctx, const void *bytes, size_t len) {
+    zod_file *log_file = (zod_file *)ctx;
+
+    if (len == 0) {
+        return ZOD_MEMTRACK_OK;
+    }
+    if (!bytes) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (zod_file_write(log_file, bytes, len) != ZOD_FILE_OK) {
+        return ZOD_MEMTRACK_ERR_IO;
+    }
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result file_flush(void *ctx) {
+    zod_file *log_file = (zod_file *)ctx;
+
+    if (zod_file_flush(log_file) != ZOD_FILE_OK) {
+        return ZOD_MEMTRACK_ERR_IO;
+    }
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result file_read(void *ctx, void *buf, size_t want, size_t *got) {
+    zod_file *log_file = (zod_file *)ctx;
+    size_t    read_len = 0;
+
+    if (!got) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    *got = 0;
+
+    if (want == 0) {
+        return ZOD_MEMTRACK_OK;
+    }
+    if (!buf) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (zod_file_read(log_file, buf, want, &read_len) != ZOD_FILE_OK) {
+        return ZOD_MEMTRACK_ERR_IO;
+    }
+    if (read_len == 0) {
+        return ZOD_MEMTRACK_END;
+    }
+
+    *got = read_len;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_transport_sink zod_memtrack_sink_to_file(zod_file *log_file) {
+    zod_memtrack_transport_sink sink;
+
+    sink.write = log_file ? file_write : NULL;
+    sink.flush = log_file ? file_flush : NULL;
+    sink.wait  = NULL;
+    sink.ctx   = log_file;
+
+    return sink;
+}
+
+zod_memtrack_transport_source zod_memtrack_source_from_file(zod_file *log_file) {
+    zod_memtrack_transport_source source;
+
+    source.read = log_file ? file_read : NULL;
+    source.ctx  = log_file;
+
+    return source;
+}
+
+static zod_memtrack_result mem_write(void *ctx, const void *bytes, size_t len) {
+    zod_bytes_writer *writer = (zod_bytes_writer *)ctx;
+
+    if (len == 0) {
+        return ZOD_MEMTRACK_OK;
+    }
+    if (!bytes) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (writer->overflow) {
+        return ZOD_MEMTRACK_ERR_SINK;
+    }
+    if (len > writer->cap - writer->len) {
+        return ZOD_MEMTRACK_ERR_SINK;
+    }
+
+    zod_bytes_put_bytes(writer, bytes, len);
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result mem_flush(void *ctx) {
+    (void)ctx;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result mem_read(void *ctx, void *buf, size_t want, size_t *got) {
+    zod_bytes_reader *reader = (zod_bytes_reader *)ctx;
+    size_t            left;
+    size_t            chunk_len;
+
+    if (!got) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    *got = 0;
+
+    if (want == 0) {
+        return ZOD_MEMTRACK_OK;
+    }
+    if (!buf) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (reader->underflow) {
+        return ZOD_MEMTRACK_ERR_IO;
+    }
+
+    left = reader->len - reader->pos;
+    if (left == 0) {
+        return ZOD_MEMTRACK_END;
+    }
+
+    chunk_len = want < left ? want : left;
+    zod_bytes_get_bytes(reader, buf, chunk_len);
+    *got = chunk_len;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_transport_sink zod_memtrack_sink_to_ram(zod_bytes_writer *log_writer) {
+    zod_memtrack_transport_sink sink;
+
+    sink.write = log_writer ? mem_write : NULL;
+    sink.flush = log_writer ? mem_flush : NULL;
+    sink.wait  = NULL;
+    sink.ctx   = log_writer;
+
+    return sink;
+}
+
+zod_memtrack_transport_source zod_memtrack_source_from_ram(zod_bytes_reader *log_reader) {
+    zod_memtrack_transport_source source;
+
+    source.read = log_reader ? mem_read : NULL;
+    source.ctx  = log_reader;
+
+    return source;
+}
+
+#include <string.h>
+
+#define WAIT_SLEEP_MS 1u
+
+static int is_tcp(const zod_memtrack_socket *state) {
+    return state->kind == ZOD_MEMTRACK_SOCKET_TCP;
+}
+
+static size_t tail_length(const zod_memtrack_socket *state) {
+    return state->staging_end - state->staging_start;
+}
+
+static zod_memtrack_result map_net_error(zod_net_result result) {
+    return result == ZOD_NET_ERR_ARG ? ZOD_MEMTRACK_ERR_ARG : ZOD_MEMTRACK_ERR_IO;
+}
+
+static zod_memtrack_result drain_tail(zod_memtrack_socket *state) {
+    while (tail_length(state) > 0) {
+        size_t         sent   = 0;
+        zod_net_result result = zod_net_send(state->socket, state->staging + state->staging_start,
+                                             tail_length(state), &sent);
+
+        if (result == ZOD_NET_AGAIN) {
+            return ZOD_MEMTRACK_OK;
+        }
+        if (result != ZOD_NET_OK) {
+            return map_net_error(result);
+        }
+        if (sent == 0) {
+            return ZOD_MEMTRACK_OK;
+        }
+
+        state->staging_start += sent;
+    }
+
+    state->staging_start = 0;
+    state->staging_end   = 0;
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result tcp_write(zod_memtrack_socket *state, const void *bytes, size_t length) {
+    zod_memtrack_result drained;
+    zod_net_result      result;
+    size_t              sent = 0;
+
+    if (length > state->max_write) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    drained = drain_tail(state);
+    if (drained != ZOD_MEMTRACK_OK) {
+        return drained;
+    }
+    if (tail_length(state) > 0) {
+        return ZOD_MEMTRACK_ERR_SINK;
+    }
+
+    result = zod_net_send(state->socket, bytes, length, &sent);
+    if (result == ZOD_NET_AGAIN || (result == ZOD_NET_OK && sent == 0)) {
+        return ZOD_MEMTRACK_ERR_SINK;
+    }
+    if (result != ZOD_NET_OK) {
+        return map_net_error(result);
+    }
+    if (sent == length) {
+        return ZOD_MEMTRACK_OK;
+    }
+
+    memcpy(state->staging, (const unsigned char *)bytes + sent, length - sent);
+    state->staging_start = 0;
+    state->staging_end   = length - sent;
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result udp_write(zod_memtrack_socket *state, const void *bytes, size_t length) {
+    zod_net_result result;
+
+    if (length > state->max_write || state->peer == NULL) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    result = zod_net_sendto(state->socket, state->peer, bytes, length);
+    if (result == ZOD_NET_OK) {
+        return ZOD_MEMTRACK_OK;
+    }
+
+    return result == ZOD_NET_AGAIN ? ZOD_MEMTRACK_ERR_SINK : map_net_error(result);
+}
+
+static zod_memtrack_result socket_write(void *ctx, const void *bytes, size_t length) {
+    zod_memtrack_socket *state = (zod_memtrack_socket *)ctx;
+
+    if (length == 0) {
+        return ZOD_MEMTRACK_OK;
+    }
+    if (bytes == NULL) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    return is_tcp(state) ? tcp_write(state, bytes, length) : udp_write(state, bytes, length);
+}
+
+static zod_memtrack_result socket_flush(void *ctx) {
+    zod_memtrack_socket *state = (zod_memtrack_socket *)ctx;
+
+    return is_tcp(state) ? drain_tail(state) : ZOD_MEMTRACK_OK;
+}
+
+static void socket_wait(void *ctx) {
+    (void)ctx;
+    zod_thread_sleep_ms(WAIT_SLEEP_MS);
+}
+
+static zod_memtrack_result tcp_read(zod_memtrack_socket *state, void *buffer, size_t want,
+                                    size_t *got) {
+    zod_net_result result = zod_net_recv(state->socket, buffer, want, got);
+
+    if (result == ZOD_NET_OK) {
+        return ZOD_MEMTRACK_OK;
+    }
+    if (result == ZOD_NET_AGAIN) {
+        return ZOD_MEMTRACK_AGAIN;
+    }
+
+    return result == ZOD_NET_CLOSED ? ZOD_MEMTRACK_END : ZOD_MEMTRACK_ERR_IO;
+}
+
+static zod_memtrack_result udp_read(zod_memtrack_socket *state, void *buffer, size_t want,
+                                    size_t *got) {
+    size_t count = 0;
+
+    if (tail_length(state) == 0) {
+        zod_net_result result =
+            zod_net_recvfrom(state->socket, state->staging, state->staging_capacity, &count, NULL);
+
+        if (result == ZOD_NET_AGAIN || (result == ZOD_NET_OK && count == 0)) {
+            return ZOD_MEMTRACK_AGAIN;
+        }
+        if (result != ZOD_NET_OK) {
+            return ZOD_MEMTRACK_ERR_IO;
+        }
+
+        state->staging_start = 0;
+        state->staging_end   = count;
+    }
+
+    count = tail_length(state) < want ? tail_length(state) : want;
+    memcpy(buffer, state->staging + state->staging_start, count);
+    state->staging_start += count;
+    *got = count;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result socket_read(void *ctx, void *buffer, size_t want, size_t *got) {
+    zod_memtrack_socket *state = (zod_memtrack_socket *)ctx;
+
+    if (got == NULL) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    *got = 0;
+
+    if (want == 0) {
+        return ZOD_MEMTRACK_OK;
+    }
+    if (buffer == NULL) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    return is_tcp(state) ? tcp_read(state, buffer, want, got) : udp_read(state, buffer, want, got);
+}
+
+zod_memtrack_result zod_memtrack_socket_init(zod_memtrack_socket           *state,
+                                             const zod_memtrack_socket_cfg *cfg) {
+    zod_net_policy   policy;
+    zod_net_protocol wanted;
+    size_t           max_write;
+
+    if (state == NULL || cfg == NULL || cfg->socket == NULL) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (zod_net_policy_of(cfg->socket, &policy) != ZOD_NET_OK) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    wanted = cfg->kind == ZOD_MEMTRACK_SOCKET_TCP ? ZOD_NET_TCP : ZOD_NET_UDP;
+    if (policy.type != wanted || (cfg->staging == NULL && cfg->staging_capacity > 0)) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    if (wanted == ZOD_NET_TCP) {
+        max_write = cfg->staging == NULL ? 0 : cfg->staging_capacity;
+    } else {
+        max_write = policy.protocol.udp.max_payload;
+        if (cfg->staging == NULL || cfg->staging_capacity < max_write) {
+            return ZOD_MEMTRACK_ERR_ARG;
+        }
+    }
+
+    memset(state, 0, sizeof(*state));
+    state->kind             = cfg->kind;
+    state->socket           = cfg->socket;
+    state->peer             = cfg->peer;
+    state->staging          = (unsigned char *)cfg->staging;
+    state->staging_capacity = cfg->staging_capacity;
+    state->max_write        = max_write;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_transport_sink zod_memtrack_sink_to_socket(zod_memtrack_socket *state) {
+    zod_memtrack_transport_sink sink;
+
+    sink.write = state ? socket_write : NULL;
+    sink.flush = state ? socket_flush : NULL;
+    sink.wait  = (state && is_tcp(state)) ? socket_wait : NULL;
+    sink.ctx   = state;
+
+    return sink;
+}
+
+zod_memtrack_transport_source zod_memtrack_source_from_socket(zod_memtrack_socket *state) {
+    zod_memtrack_transport_source source;
+
+    source.read = state ? socket_read : NULL;
+    source.ctx  = state;
+
+    return source;
+}
+
+size_t zod_memtrack_socket_max_write(const zod_memtrack_socket *state) {
+    return state ? state->max_write : 0;
+}
+
+size_t zod_memtrack_socket_pending(const zod_memtrack_socket *state) {
+    return (state && is_tcp(state)) ? tail_length(state) : 0;
+}
+
+static zod_memtrack_result tee_write(void *ctx, const void *bytes, size_t len) {
+    zod_memtrack_tee *tee = (zod_memtrack_tee *)ctx;
+
+    for (unsigned int i = 0; i < tee->count; i++) {
+        zod_memtrack_transport_sink *sink   = &tee->sinks[i];
+        zod_memtrack_result          result = sink->write(sink->ctx, bytes, len);
+
+        if (result == ZOD_MEMTRACK_OK) {
+            continue;
+        }
+        if (result == ZOD_MEMTRACK_ERR_SINK && i > 0) {
+            return ZOD_MEMTRACK_ERR_IO;
+        }
+
+        return result;
+    }
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static zod_memtrack_result tee_flush(void *ctx) {
+    zod_memtrack_tee   *tee   = (zod_memtrack_tee *)ctx;
+    zod_memtrack_result first = ZOD_MEMTRACK_OK;
+
+    for (unsigned int i = 0; i < tee->count; i++) {
+        zod_memtrack_transport_sink *sink   = &tee->sinks[i];
+        zod_memtrack_result          result = ZOD_MEMTRACK_OK;
+
+        if (sink->flush) {
+            result = sink->flush(sink->ctx);
+        }
+        if (result != ZOD_MEMTRACK_OK && first == ZOD_MEMTRACK_OK) {
+            first = result;
+        }
+    }
+
+    return first;
+}
+
+static void tee_wait(void *ctx) {
+    zod_memtrack_tee *tee = (zod_memtrack_tee *)ctx;
+
+    tee->sinks[0].wait(tee->sinks[0].ctx);
+}
+
+static bool tee_is_usable(const zod_memtrack_tee *tee, const zod_memtrack_transport_sink *sinks,
+                          unsigned int count) {
+    if (!tee || !sinks || count == 0 || count > ZOD_MEMTRACK_TEE_MAX) {
+        return false;
+    }
+
+    for (unsigned int i = 0; i < count; i++) {
+        if (!sinks[i].write) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+zod_memtrack_transport_sink zod_memtrack_sink_tee(zod_memtrack_tee                  *tee,
+                                                  const zod_memtrack_transport_sink *sinks,
+                                                  unsigned int                       count) {
+    zod_memtrack_transport_sink sink = { NULL, NULL, NULL, NULL };
+
+    if (!tee_is_usable(tee, sinks, count)) {
+        return sink;
+    }
+
+    for (unsigned int i = 0; i < count; i++) {
+        tee->sinks[i] = sinks[i];
+    }
+    tee->count = count;
+
+    sink.write = tee_write;
+    sink.flush = tee_flush;
+    sink.wait  = sinks[0].wait ? tee_wait : NULL;
+    sink.ctx   = tee;
+
+    return sink;
+}
+
+#if ZOD_MEM_HOOKS
+
+enum {
+    TRACKING_IDLE,
+    TRACKING_STARTING,
+    TRACKING_READY,
+    TRACKING_STOPPING,
+};
+
+static zod_atomic_u32 g_tracking_state;
+
+static bool state_move(unsigned int from, unsigned int to) {
+    unsigned int expected = from;
+
+    return zod_atomic_u32_cas_acquire_release(&g_tracking_state, &expected, to);
+}
+
+static void state_set(unsigned int state) {
+    zod_atomic_u32_store_release(&g_tracking_state, state);
+}
+
+bool memtrack_tracking_ready(void) {
+    return zod_atomic_u32_load_acquire(&g_tracking_state) == TRACKING_READY;
+}
+
+static int ring_events_ok(unsigned int ring_events) {
+    return zod_spsc_ring_buffer_pow2_(ring_events) && ring_events <= ZOD_SPSC_RING_BUFFER_MAX_CAP;
+}
+
+zod_memtrack_result zod_memtrack_start(const zod_memtrack_cfg *cfg) {
+    unsigned int ring_events = cfg ? cfg->ring_events : 0;
+
+    if (!state_move(TRACKING_IDLE, TRACKING_STARTING)) {
+        return ZOD_MEMTRACK_ERR_STATE;
+    }
+    if (ring_events == 0) {
+        ring_events = ZOD_MEMTRACK_RING_EVENTS;
+    }
+    if (!ring_events_ok(ring_events)) {
+        state_set(TRACKING_IDLE);
+
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    memtrack_registry_reset(ring_events);
+    memtrack_hooks_filter_set(cfg ? cfg->min_size : 0, cfg ? cfg->sample_every : 0);
+    if (!memtrack_hooks_attach()) {
+        state_set(TRACKING_IDLE);
+
+        return ZOD_MEMTRACK_ERR_SYS;
+    }
+
+    state_set(TRACKING_READY);
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_result zod_memtrack_stop(void) {
+    zod_memtrack_result closed = ZOD_MEMTRACK_OK;
+
+    if (!state_move(TRACKING_READY, TRACKING_STOPPING)) {
+        return ZOD_MEMTRACK_OK;
+    }
+
+    memtrack_hooks_detach();
+    closed = memtrack_targets_shutdown();
+    state_set(TRACKING_IDLE);
+
+    return closed;
+}
+
+zod_memtrack_result zod_memtrack_pump(unsigned long long now_ns) {
+    if (!memtrack_tracking_ready()) {
+        return ZOD_MEMTRACK_ERR_STATE;
+    }
+
+    return memtrack_targets_pump(now_ns);
+}
+
+unsigned int zod_memtrack_drain(zod_memtrack_consume_fn fn, void *ctx) {
+    if (memtrack_targets_count() > 0) {
+        return 0;
+    }
+
+    return memtrack_registry_drain(fn, ctx);
+}
+
+void zod_memtrack_thread_name(const char *name) {
+    if (!memtrack_tracking_ready() || !name) {
+        return;
+    }
+
+    memtrack_registry_thread_name_set(name);
+}
+
+zod_memtrack_stats zod_memtrack_stats_get(void) {
+    zod_memtrack_stats stats = memtrack_registry_stats();
+
+    stats.unnamed_files      = memtrack_targets_unnamed_files();
+
+    return stats;
+}
+
+#else
+
+zod_memtrack_result zod_memtrack_start(const zod_memtrack_cfg *cfg) {
+    (void)cfg;
+
+    return ZOD_MEMTRACK_ERR_MODE;
+}
+
+zod_memtrack_result zod_memtrack_stop(void) { return ZOD_MEMTRACK_OK; }
+
+zod_memtrack_result zod_memtrack_pump(unsigned long long now_ns) {
+    (void)now_ns;
+
+    return ZOD_MEMTRACK_ERR_STATE;
+}
+
+unsigned int zod_memtrack_drain(zod_memtrack_consume_fn fn, void *ctx) {
+    (void)fn;
+    (void)ctx;
+
+    return 0;
+}
+
+void zod_memtrack_thread_name(const char *name) { (void)name; }
+
+zod_memtrack_stats zod_memtrack_stats_get(void) {
+    zod_memtrack_stats stats = { 0 };
+
+    return stats;
+}
+
+#endif
+#include <string.h>
+
+#ifndef ZOD_MEMTRACK_BUILDER_INTERNAL_H
+#define ZOD_MEMTRACK_BUILDER_INTERNAL_H
+
+ZOD_INTERNAL void memtrack_builder_out_defaults(zod_memtrack_out_cfg *out,
+                                                zod_memtrack_overflow overflow);
+
+ZOD_INTERNAL zod_memtrack_result memtrack_builder_out_check(const zod_memtrack_out_cfg *out);
+
+ZOD_INTERNAL zod_memtrack_writer_policy memtrack_builder_policy(const zod_memtrack_out_cfg *out,
+                                                                zod_memtrack_transport_sink sink);
+
+ZOD_INTERNAL zod_memtrack_result memtrack_builder_gate(const zod_memtrack_target *target);
+
+ZOD_INTERNAL zod_memtrack_output_state memtrack_builder_state_of(const zod_memtrack_target *target);
+
+ZOD_INTERNAL void memtrack_builder_warn_unbounded(const char                 *kind,
+                                                  const zod_memtrack_out_cfg *out);
+
+#endif
+
+#if ZOD_MEM_HOOKS
+#endif
+
+typedef char
+    builder_scratch_holds_stream[ZOD_MEMTRACK_STREAM_EVENTS <= ZOD_MEMTRACK_BATCH_EVENTS ? 1 : -1];
+
+void memtrack_builder_out_defaults(zod_memtrack_out_cfg *out, zod_memtrack_overflow overflow) {
+    out->mode         = ZOD_MEMTRACK_MODE_FRAME;
+    out->format       = ZOD_MEMTRACK_FORMAT_WIDE;
+    out->overflow     = overflow;
+    out->max_block_ns = ZOD_MEMTRACK_NEVER;
+}
+
+zod_memtrack_result memtrack_builder_out_check(const zod_memtrack_out_cfg *out) {
+    if (out->mode != ZOD_MEMTRACK_MODE_FRAME && out->mode != ZOD_MEMTRACK_MODE_LIVE) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (out->format != ZOD_MEMTRACK_FORMAT_WIDE && out->format != ZOD_MEMTRACK_FORMAT_PACKED) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (out->overflow != ZOD_MEMTRACK_OVERFLOW_DROP &&
+        out->overflow != ZOD_MEMTRACK_OVERFLOW_BLOCK &&
+        out->overflow != ZOD_MEMTRACK_OVERFLOW_FAIL) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    return ZOD_MEMTRACK_OK;
+}
+
+void memtrack_builder_warn_unbounded(const char *kind, const zod_memtrack_out_cfg *out) {
+    if (out->overflow != ZOD_MEMTRACK_OVERFLOW_BLOCK || out->max_block_ns != ZOD_MEMTRACK_NEVER) {
+        return;
+    }
+
+    ZOD_LOG_WARN("memtrack",
+                 "%s target blocks without limit: if its sink stays full, pump freezes. Set "
+                 "max_block_ns, or use overflow DROP.",
+                 kind);
+}
+
+zod_memtrack_writer_policy memtrack_builder_policy(const zod_memtrack_out_cfg *out,
+                                                   zod_memtrack_transport_sink sink) {
+    zod_memtrack_writer_policy policy = out->mode == ZOD_MEMTRACK_MODE_FRAME
+                                            ? zod_memtrack_writer_batch(sink)
+                                            : zod_memtrack_writer_stream(sink);
+
+    policy.event_format               = out->format;
+    policy.overflow                   = out->overflow;
+    policy.max_block_ns               = out->max_block_ns;
+
+    return policy;
+}
+
+#if ZOD_MEM_HOOKS
+
+zod_memtrack_result memtrack_builder_gate(const zod_memtrack_target *target) {
+    if (!memtrack_tracking_ready() || memtrack_targets_contains(target)) {
+        return ZOD_MEMTRACK_ERR_STATE;
+    }
+
+    return memtrack_targets_full() ? ZOD_MEMTRACK_ERR_SPACE : ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_output_state memtrack_builder_state_of(const zod_memtrack_target *target) {
+    zod_memtrack_target_state state = zod_memtrack_target_state_of(target);
+
+    if (state == ZOD_MEMTRACK_TARGET_OPEN) {
+        return ZOD_MEMTRACK_OUTPUT_OPEN;
+    }
+
+    return state == ZOD_MEMTRACK_TARGET_FAILED ? ZOD_MEMTRACK_OUTPUT_FAILED
+                                               : ZOD_MEMTRACK_OUTPUT_CLOSED;
+}
+
+#else
+
+zod_memtrack_result memtrack_builder_gate(const zod_memtrack_target *target) {
+    (void)target;
+
+    return ZOD_MEMTRACK_ERR_MODE;
+}
+
+zod_memtrack_output_state memtrack_builder_state_of(const zod_memtrack_target *target) {
+    (void)target;
+
+    return ZOD_MEMTRACK_OUTPUT_CLOSED;
+}
+
+#endif
+
+static zod_memtrack_result target_open_with(zod_memtrack_target              *target,
+                                            const zod_memtrack_writer_policy *policy,
+                                            unsigned char *scratch, size_t  scratch_cap,
+                                            void (*on_close)(void *), void *on_close_ctx) {
+    zod_memtrack_target_cfg cfg = { 0 };
+
+    cfg.policy                  = policy;
+    cfg.scratch                 = scratch;
+    cfg.scratch_cap             = scratch_cap;
+    cfg.on_close                = on_close;
+    cfg.on_close_ctx            = on_close_ctx;
+
+    return zod_memtrack_target_open(target, &cfg);
+}
+
+zod_memtrack_result zod_memtrack_builder_file(zod_memtrack_file_target *target, const char *path) {
+    if (!target) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    memset(target, 0, sizeof(*target));
+    memtrack_builder_out_defaults(&target->out, ZOD_MEMTRACK_OVERFLOW_BLOCK);
+    target->path      = path;
+    target->file_mode = ZOD_FILE_WRITE;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static void file_released(void *ctx) { zod_file_close(&((zod_memtrack_file_target *)ctx)->file); }
+
+static zod_memtrack_result file_check(const zod_memtrack_file_target *target) {
+    if (!target->path || !target->path[0]) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (target->file_mode != ZOD_FILE_WRITE && target->file_mode != ZOD_FILE_APPEND) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    return memtrack_builder_out_check(&target->out);
+}
+
+zod_memtrack_result zod_memtrack_file_open(zod_memtrack_file_target *target) {
+    zod_memtrack_result result;
+
+    if (!target) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    result = file_check(target);
+    if (result != ZOD_MEMTRACK_OK) {
+        return result;
+    }
+
+    result = memtrack_builder_gate(&target->target);
+    if (result != ZOD_MEMTRACK_OK) {
+        return result;
+    }
+    if (zod_file_open(&target->file, target->path, target->file_mode) != ZOD_FILE_OK) {
+        return ZOD_MEMTRACK_ERR_IO;
+    }
+
+    target->policy =
+        memtrack_builder_policy(&target->out, zod_memtrack_sink_to_file(&target->file));
+    result = target_open_with(&target->target, &target->policy, target->scratch,
+                              sizeof(target->scratch), file_released, target);
+    if (result != ZOD_MEMTRACK_OK) {
+        zod_file_close(&target->file);
+    }
+
+    return result;
+}
+
+zod_memtrack_result zod_memtrack_file_close(zod_memtrack_file_target *target) {
+    zod_memtrack_result result;
+
+    if (!target) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    result = zod_memtrack_target_close(&target->target);
+    zod_file_close(&target->file);
+
+    return result;
+}
+
+zod_memtrack_output_state zod_memtrack_file_state(const zod_memtrack_file_target *target) {
+    return target ? memtrack_builder_state_of(&target->target) : ZOD_MEMTRACK_OUTPUT_CLOSED;
+}
+
+zod_memtrack_result zod_memtrack_builder_ram(zod_memtrack_ram_target *target, void *buffer,
+                                             size_t capacity) {
+    if (!target) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    memset(target, 0, sizeof(*target));
+    memtrack_builder_out_defaults(&target->out, ZOD_MEMTRACK_OVERFLOW_DROP);
+    target->buffer   = buffer;
+    target->capacity = capacity;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+zod_memtrack_result zod_memtrack_ram_open(zod_memtrack_ram_target *target) {
+    zod_memtrack_result result;
+
+    if (!target || !target->buffer || target->capacity == 0) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    result = memtrack_builder_out_check(&target->out);
+    if (result != ZOD_MEMTRACK_OK) {
+        return result;
+    }
+
+    result = memtrack_builder_gate(&target->target);
+    if (result != ZOD_MEMTRACK_OK) {
+        return result;
+    }
+
+    memtrack_builder_warn_unbounded("ram", &target->out);
+
+    target->written = zod_bytes_writer_of(target->buffer, target->capacity);
+    target->policy =
+        memtrack_builder_policy(&target->out, zod_memtrack_sink_to_ram(&target->written));
+
+    return target_open_with(&target->target, &target->policy, target->scratch,
+                            sizeof(target->scratch), NULL, NULL);
+}
+
+zod_memtrack_result zod_memtrack_ram_close(zod_memtrack_ram_target *target) {
+    return target ? zod_memtrack_target_close(&target->target) : ZOD_MEMTRACK_ERR_ARG;
+}
+
+zod_memtrack_output_state zod_memtrack_ram_state(const zod_memtrack_ram_target *target) {
+    return target ? memtrack_builder_state_of(&target->target) : ZOD_MEMTRACK_OUTPUT_CLOSED;
+}
+
+size_t zod_memtrack_ram_size(const zod_memtrack_ram_target *target) {
+    return target ? target->written.len : 0;
+}
+#include <stdbool.h>
+#include <string.h>
+
+#define NET_LOG_CATEGORY "memtrack"
+#define LOCALHOST_NAME   "localhost"
+#define LOCALHOST_IPV4   "127.0.0.1"
+
+#ifndef ZOD_MEMTRACK_NET_FLUSH_NS
+    #define ZOD_MEMTRACK_NET_FLUSH_NS 1000000000ull
+#endif
+#define NET_FLUSH_RETRY_MS 1u
+
+zod_memtrack_result zod_memtrack_builder_net(zod_memtrack_net_target *target, const char *host,
+                                             unsigned short port) {
+    if (!target) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    memset(target, 0, sizeof(*target));
+    memtrack_builder_out_defaults(&target->out, ZOD_MEMTRACK_OVERFLOW_DROP);
+    target->host = host;
+    target->port = port;
+
+    return ZOD_MEMTRACK_OK;
+}
+
+static void net_released(void *ctx) {
+    zod_memtrack_net_target    *target = (zod_memtrack_net_target *)ctx;
+    zod_memtrack_transport_sink sink   = zod_memtrack_sink_to_socket(&target->transport);
+    unsigned long long          limit  = zod_time_ticks_ns() + ZOD_MEMTRACK_NET_FLUSH_NS;
+
+    while (zod_memtrack_socket_pending(&target->transport) > 0 && zod_time_ticks_ns() < limit) {
+        if (sink.flush(sink.ctx) != ZOD_MEMTRACK_OK) {
+            break;
+        }
+        zod_thread_sleep_ms(NET_FLUSH_RETRY_MS);
+    }
+
+    zod_net_close(&target->socket);
+}
+
+#define IPV4_FIELDS     4u
+#define IPV4_FIELD_MAX  255u
+#define IPV4_DIGITS_MAX 3u
+
+static bool host_is_dotted_quad(const char *host) {
+    unsigned int fields = 0;
+
+    while (fields < IPV4_FIELDS) {
+        unsigned int digits = 0;
+        unsigned int value  = 0;
+
+        for (; host[0] >= '0' && host[0] <= '9'; host++, digits++) {
+            value = value * 10u + (unsigned int)(host[0] - '0');
+            if (digits >= IPV4_DIGITS_MAX) {
+                return false;
+            }
+        }
+        if (digits == 0 || value > IPV4_FIELD_MAX) {
+            return false;
+        }
+
+        fields++;
+        if (fields == IPV4_FIELDS) {
+            break;
+        }
+        if (*host++ != '.') {
+            return false;
+        }
+    }
+
+    return *host == '\0';
+}
+
+static bool host_is_localhost(const char *host) { return strcmp(host, LOCALHOST_NAME) == 0; }
+
+static bool host_needs_resolver(const char *host) {
+    return !host_is_dotted_quad(host) && !host_is_localhost(host);
+}
+
+static zod_memtrack_result net_check(const zod_memtrack_net_target *target) {
+    if (!target->host || !target->host[0] || target->port == 0) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (target->resolve != ZOD_MEMTRACK_RESOLVE_NUMERIC &&
+        target->resolve != ZOD_MEMTRACK_RESOLVE_NAMES) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+    if (target->resolve == ZOD_MEMTRACK_RESOLVE_NUMERIC && host_needs_resolver(target->host)) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    return memtrack_builder_out_check(&target->out);
+}
+
+static void log_if_resolving(const zod_memtrack_net_target *target) {
+    if (!host_needs_resolver(target->host)) {
+        return;
+    }
+
+    ZOD_LOG_INFO(NET_LOG_CATEGORY,
+                 "net target resolves the name %s: open blocks until DNS answers. Set resolve "
+                 "to NUMERIC to refuse names.",
+                 target->host);
+}
+
+static zod_memtrack_result net_attach(zod_memtrack_net_target *target) {
+    zod_memtrack_socket_cfg transport_cfg = { ZOD_MEMTRACK_SOCKET_TCP, &target->socket, NULL,
+                                              target->staging, sizeof(target->staging) };
+    zod_memtrack_target_cfg target_cfg    = { 0 };
+    zod_memtrack_result     result = zod_memtrack_socket_init(&target->transport, &transport_cfg);
+
+    if (result == ZOD_MEMTRACK_OK) {
+        target->policy =
+            memtrack_builder_policy(&target->out, zod_memtrack_sink_to_socket(&target->transport));
+        target_cfg.policy       = &target->policy;
+        target_cfg.scratch      = target->scratch;
+        target_cfg.scratch_cap  = sizeof(target->scratch);
+        target_cfg.on_close     = net_released;
+        target_cfg.on_close_ctx = target;
+        result                  = zod_memtrack_target_open(&target->target, &target_cfg);
+    }
+    if (result != ZOD_MEMTRACK_OK) {
+        zod_net_close(&target->socket);
+    }
+
+    return result;
+}
+
+zod_memtrack_result zod_memtrack_net_open(zod_memtrack_net_target *target) {
+    zod_net_policy      policy;
+    zod_net_address     address;
+    zod_net_result      begun;
+    zod_memtrack_result result;
+
+    if (!target) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    result = net_check(target);
+    if (result != ZOD_MEMTRACK_OK) {
+        return result;
+    }
+
+    result = memtrack_builder_gate(&target->target);
+    if (result != ZOD_MEMTRACK_OK) {
+        return result;
+    }
+    if (zod_net_state_of(&target->socket) != ZOD_NET_STATE_CLOSED) {
+        return ZOD_MEMTRACK_ERR_STATE;
+    }
+    log_if_resolving(target);
+    if (zod_net_address_make(&address,
+                             host_is_localhost(target->host) ? LOCALHOST_IPV4 : target->host,
+                             target->port) != ZOD_NET_OK) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    policy = target->out.mode == ZOD_MEMTRACK_MODE_FRAME ? zod_net_policy_tcp_bulk()
+                                                         : zod_net_policy_tcp_live();
+    if (target->connect_timeout_ns != 0) {
+        policy.protocol.tcp.connect_timeout_ns = target->connect_timeout_ns;
+    }
+
+    memtrack_builder_warn_unbounded("net", &target->out);
+
+    begun = zod_net_connect_begin(&target->socket, &policy, &address);
+    if (begun == ZOD_NET_AGAIN) {
+        return ZOD_MEMTRACK_AGAIN;
+    }
+
+    return begun == ZOD_NET_OK ? net_attach(target) : ZOD_MEMTRACK_ERR_IO;
+}
+
+zod_memtrack_result zod_memtrack_net_poll(zod_memtrack_net_target *target) {
+    zod_net_state  state;
+    zod_net_result connected;
+
+    if (!target) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    state = zod_net_state_of(&target->socket);
+    if (state == ZOD_NET_STATE_CLOSED) {
+        return ZOD_MEMTRACK_ERR_STATE;
+    }
+    if (state == ZOD_NET_STATE_OPEN) {
+        return ZOD_MEMTRACK_OK;
+    }
+
+    connected = zod_net_connect_poll(&target->socket);
+    if (connected == ZOD_NET_AGAIN) {
+        return ZOD_MEMTRACK_AGAIN;
+    }
+
+    return connected == ZOD_NET_OK ? net_attach(target) : ZOD_MEMTRACK_ERR_IO;
+}
+
+zod_memtrack_result zod_memtrack_net_close(zod_memtrack_net_target *target) {
+    zod_memtrack_result result;
+
+    if (!target) {
+        return ZOD_MEMTRACK_ERR_ARG;
+    }
+
+    result = zod_memtrack_target_close(&target->target);
+    zod_net_close(&target->socket);
+
+    return result;
+}
+
+zod_memtrack_output_state zod_memtrack_net_state(const zod_memtrack_net_target *target) {
+    zod_net_state state;
+
+    if (!target) {
+        return ZOD_MEMTRACK_OUTPUT_CLOSED;
+    }
+
+    state = zod_net_state_of(&target->socket);
+    if (state == ZOD_NET_STATE_CLOSED) {
+        return ZOD_MEMTRACK_OUTPUT_CLOSED;
+    }
+
+    return state == ZOD_NET_STATE_CONNECTING ? ZOD_MEMTRACK_OUTPUT_CONNECTING
+                                             : memtrack_builder_state_of(&target->target);
+}
+
+#include <stddef.h>
+#include <string.h>
 
 #define QUOTE '"'
 
@@ -2932,6 +3640,74 @@ zod_arg_result zod_arg_parse_from_argv(zod_arg *arg, int argc, const char *const
     return ZOD_ARG_OK;
 }
 
+static int arg_needs_quotes(const char *token) {
+    if (token[0] == '\0') {
+        return 1;
+    }
+
+    for (; *token; token++) {
+        if (is_space(*token)) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static zod_arg_result arg_append(char *out, size_t cap, size_t *used, const char *token) {
+    int    quoted = arg_needs_quotes(token);
+    size_t length = strlen(token);
+    size_t needed = length + (quoted ? 2 : 0) + (*used ? 1 : 0);
+    char  *write;
+
+    if (strchr(token, QUOTE)) {
+        return ZOD_ARG_ERR_SYNTAX;
+    }
+    if (*used + needed >= cap) {
+        return ZOD_ARG_ERR_SIZE;
+    }
+
+    write = out + *used;
+
+    if (*used) {
+        *write++ = ' ';
+    }
+    if (quoted) {
+        *write++ = QUOTE;
+    }
+    memcpy(write, token, length);
+    write += length;
+    if (quoted) {
+        *write++ = QUOTE;
+    }
+
+    *write = '\0';
+    *used  = (size_t)(write - out);
+
+    return ZOD_ARG_OK;
+}
+
+zod_arg_result zod_arg_rest(const zod_arg *arg, unsigned int first, char *out, size_t cap) {
+    size_t used = 0;
+
+    if (arg == NULL || out == NULL || cap == 0) {
+        return ZOD_ARG_ERR_ARG;
+    }
+
+    out[0] = '\0';
+
+    for (unsigned int i = first; i < arg->count; i++) {
+        zod_arg_result result = arg_append(out, cap, &used, arg->tokens[i]);
+
+        if (result != ZOD_ARG_OK) {
+            out[0] = '\0';
+            return result;
+        }
+    }
+
+    return ZOD_ARG_OK;
+}
+
 zod_arg_result zod_arg_parse_from_line(zod_arg *arg, char *line) {
     if (arg == NULL || line == NULL) {
         return ZOD_ARG_ERR_ARG;
@@ -2976,6 +3752,260 @@ zod_arg_result zod_arg_parse_from_line(zod_arg *arg, char *line) {
         }
         *line++ = '\0';
     }
+}
+
+#include <string.h>
+
+static zod_cmd_result g_cmd_boot_error;
+static const char    *g_cmd_boot_name;
+
+typedef struct cmd_each_ctx {
+    zod_cmd_each_fn fn;
+    void           *ctx;
+} cmd_each_ctx;
+
+static zod_cmd_store *cmd_store(void) { return zod_cmd_store_default(); }
+
+static int cmd_name_valid(const char *name) {
+    size_t length = 0;
+
+    if (!name) {
+        return 0;
+    }
+
+    for (; name[length]; length++) {
+        char c  = name[length];
+        int  ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+
+        if (!ok || length >= ZOD_CMD_NAME_MAX) {
+            return 0;
+        }
+    }
+
+    return length > 0;
+}
+
+static void cmd_record_boot_error(zod_cmd_result result, const char *name) {
+    if (g_cmd_boot_error != ZOD_CMD_OK) {
+        return;
+    }
+
+    g_cmd_boot_error = result;
+    g_cmd_boot_name  = name;
+}
+
+zod_cmd_result zod_cmd_boot_error(const char **name) {
+    if (name) {
+        *name = g_cmd_boot_name;
+    }
+
+    return g_cmd_boot_error;
+}
+
+void zod_cmd_init(zod_cmd *cmd, const char *name, const char *description, const char *help,
+                  zod_cmd_fn fn, void *ctx) {
+    if (!cmd) {
+        return;
+    }
+
+    cmd->node.name   = name;
+    cmd->description = description;
+    cmd->help        = help;
+    cmd->fn          = fn;
+    cmd->ctx         = ctx;
+
+    if (!cmd_name_valid(name)) {
+        cmd_record_boot_error(ZOD_CMD_ERR_NAME, name);
+        return;
+    }
+    if (!fn) {
+        cmd_record_boot_error(ZOD_CMD_ERR_ARG, name);
+        return;
+    }
+
+    zod_cmd_result result = zod_cmd_store_insert(cmd_store(), &cmd->node, NULL);
+
+    if (result != ZOD_CMD_OK) {
+        cmd_record_boot_error(result, name);
+    }
+}
+
+zod_cmd *zod_cmd_find(const char *name) { return (zod_cmd *)zod_cmd_store_find(cmd_store(), name); }
+
+static void cmd_each_node(zod_cmd_node *node, void *ctx) {
+    cmd_each_ctx *pair = (cmd_each_ctx *)ctx;
+
+    pair->fn((zod_cmd *)node, pair->ctx);
+}
+
+void zod_cmd_each(zod_cmd_each_fn fn, void *ctx) {
+    if (!fn) {
+        return;
+    }
+
+    cmd_each_ctx pair = { fn, ctx };
+
+    zod_cmd_store_each(cmd_store(), cmd_each_node, &pair);
+}
+
+static zod_cmd_result cmd_from_arg(zod_arg_result result) {
+    switch (result) {
+        case ZOD_ARG_OK:
+            return ZOD_CMD_OK;
+        case ZOD_ARG_ERR_SYNTAX:
+            return ZOD_CMD_ERR_SYNTAX;
+        case ZOD_ARG_ERR_LIMIT:
+            return ZOD_CMD_ERR_LIMIT;
+        case ZOD_ARG_ERR_SIZE:
+            return ZOD_CMD_ERR_LONG;
+        case ZOD_ARG_ERR_ARG:
+            break;
+    }
+
+    return ZOD_CMD_ERR_ARG;
+}
+
+static int cmd_has_inner_quote(const zod_arg *tokens) {
+    for (unsigned int i = 0; i < tokens->count; i++) {
+        if (strchr(tokens->tokens[i], '"')) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+zod_cmd_result zod_cmd_args_parse(zod_cmd_args *args, const char *text) {
+    if (!args || !text) {
+        return ZOD_CMD_ERR_ARG;
+    }
+
+    zod_arg_clear(&args->tokens);
+
+    size_t length = strlen(text);
+
+    if (length >= ZOD_CMD_LINE_MAX) {
+        return ZOD_CMD_ERR_LONG;
+    }
+
+    memcpy(args->text, text, length + 1);
+
+    zod_cmd_result result = cmd_from_arg(zod_arg_parse_from_line(&args->tokens, args->text));
+
+    if (result == ZOD_CMD_OK && cmd_has_inner_quote(&args->tokens)) {
+        result = ZOD_CMD_ERR_SYNTAX;
+    }
+    if (result != ZOD_CMD_OK) {
+        zod_arg_clear(&args->tokens);
+    }
+
+    return result;
+}
+
+zod_cmd_result zod_cmd_args_parse_argv(zod_cmd_args *args, int argc, const char *const *argv) {
+    if (!args) {
+        return ZOD_CMD_ERR_ARG;
+    }
+
+    zod_arg_clear(&args->tokens);
+
+    zod_cmd_result result = cmd_from_arg(zod_arg_parse_from_argv(&args->tokens, argc, argv));
+
+    if (result != ZOD_CMD_OK) {
+        zod_arg_clear(&args->tokens);
+    }
+
+    return result;
+}
+
+zod_cmd_result zod_cmd_args_rest(const zod_cmd_args *args, unsigned int first, char *out,
+                                 size_t cap) {
+    if (!args) {
+        return ZOD_CMD_ERR_ARG;
+    }
+
+    return cmd_from_arg(zod_arg_rest(&args->tokens, first, out, cap));
+}
+
+zod_cmd_result zod_cmd_run(const zod_cmd_args *args) {
+    if (!args) {
+        return ZOD_CMD_ERR_ARG;
+    }
+    if (zod_arg_count(&args->tokens) == 0) {
+        return ZOD_CMD_OK;
+    }
+
+    zod_cmd *cmd = zod_cmd_find(zod_arg_at(&args->tokens, 0));
+
+    if (!cmd) {
+        return ZOD_CMD_ERR_UNKNOWN;
+    }
+
+    cmd->fn(args, cmd->ctx);
+
+    return ZOD_CMD_OK;
+}
+
+#include <string.h>
+
+static zod_cmd_store g_cmd_default;
+
+zod_cmd_store *zod_cmd_store_default(void) { return &g_cmd_default; }
+
+zod_cmd_result zod_cmd_store_insert(zod_cmd_store *store, zod_cmd_node *node,
+                                    zod_cmd_node **existing) {
+    if (!store || !node || !node->name) {
+        return ZOD_CMD_ERR_ARG;
+    }
+
+    zod_cmd_node **found = zod_hash_table_zod_cmd_nodes_get(&store->table, node->name);
+
+    if (found) {
+        if (existing) {
+            *existing = *found;
+        }
+
+        return ZOD_CMD_ERR_EXISTS;
+    }
+    if (store->table.count >= ZOD_CMD_MAX_ENTRIES) {
+        return ZOD_CMD_ERR_FULL;
+    }
+
+    zod_hash_table_zod_cmd_nodes_put(&store->table, node->name, node);
+
+    return ZOD_CMD_OK;
+}
+
+zod_cmd_node *zod_cmd_store_find(const zod_cmd_store *store, const char *name) {
+    if (!store || !name) {
+        return NULL;
+    }
+
+    unsigned int pos = zod_hash_table_zod_cmd_nodes_find(&store->table, name);
+
+    return pos == ZOD_HASH_NONE ? NULL : store->table.values[pos];
+}
+
+void zod_cmd_store_each(const zod_cmd_store *store, zod_cmd_node_fn fn, void *ctx) {
+    if (!store || !fn) {
+        return;
+    }
+
+    for (unsigned int i = 0; i < store->table.count; i++) {
+        fn(store->table.values[i], ctx);
+    }
+}
+
+unsigned int zod_cmd_store_count(const zod_cmd_store *store) {
+    return store ? store->table.count : 0;
+}
+
+void zod_cmd_store_reset(zod_cmd_store *store) {
+    if (!store) {
+        return;
+    }
+
+    memset(store, 0, sizeof(*store));
 }
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -3574,7 +4604,7 @@ zod_config_file_result zod_config_add_text(zod_config *cfg, zod_config_file_kind
                                            const char *text, size_t len,
                                            const zod_config_file_policy *policy,
                                            unsigned int                 *out_line) {
-    if (cfg == NULL || cfg->area == NULL) {
+    if (cfg == NULL || cfg->area == NULL || kind == ZOD_CONFIG_FILE_CFG) {
         return ZOD_CONFIG_FILE_ERR_ARG;
     }
 
@@ -3588,7 +4618,7 @@ zod_config_file_result zod_config_add_text(zod_config *cfg, zod_config_file_kind
 zod_config_file_result zod_config_add_file(zod_config *cfg, zod_config_file_kind kind,
                                            const char *path, const zod_config_file_policy *policy,
                                            unsigned int *out_line) {
-    if (cfg == NULL || cfg->area == NULL) {
+    if (cfg == NULL || cfg->area == NULL || kind == ZOD_CONFIG_FILE_CFG) {
         return ZOD_CONFIG_FILE_ERR_ARG;
     }
 
@@ -3648,6 +4678,10 @@ ZOD_INTERNAL zod_config_file_result config_file_emit_values(config_file_parser  
                                                             zod_string_view         key,
                                                             const zod_config_value *values,
                                                             unsigned int            count);
+
+ZOD_INTERNAL zod_config_file_result config_file_emit_raw_entry(config_file_parser *ps,
+                                                               zod_string_view     key,
+                                                               zod_string_view     value);
 ZOD_INTERNAL zod_config_file_result config_file_emit_end(config_file_parser *ps);
 ZOD_INTERNAL zod_config_file_result config_file_emit_entry(config_file_parser *ps,
                                                            zod_string_view     key,
@@ -3663,6 +4697,10 @@ ZOD_INTERNAL zod_config_file_result config_file_line_ini(config_file_parser *ps,
 ZOD_INTERNAL zod_config_file_result config_file_line_scf(config_file_parser *ps,
                                                          zod_string_view     line);
 ZOD_INTERNAL zod_config_file_result config_file_parse_zcf(const char *text, size_t len,
+                                                          const zod_config_file_sink *sink,
+                                                          zod_config_file_pos        *out_pos);
+
+ZOD_INTERNAL zod_config_file_result config_file_parse_cfg(const char *text, size_t len,
                                                           const zod_config_file_sink *sink,
                                                           zod_config_file_pos        *out_pos);
 
@@ -3879,6 +4917,21 @@ zod_config_file_result config_file_emit_entry(config_file_parser *ps, zod_string
     return sink_result(ps->sink->entry(ps->sink->ctx, key, value));
 }
 
+zod_config_file_result config_file_emit_raw_entry(config_file_parser *ps, zod_string_view key,
+                                                  zod_string_view value) {
+    if (key.len == 0) {
+        return ZOD_CONFIG_FILE_ERR_SYNTAX;
+    }
+    if (text_breaks_policy(ps, key) || value_breaks_policy(ps, value)) {
+        return ZOD_CONFIG_FILE_ERR_POLICY;
+    }
+    if (ps->sink->entry == NULL) {
+        return ZOD_CONFIG_FILE_OK;
+    }
+
+    return sink_result(ps->sink->entry(ps->sink->ctx, key, value));
+}
+
 zod_config_file_result config_file_switch_group(config_file_parser *ps, zod_string_view name) {
     if (name.len == 0) {
         return ZOD_CONFIG_FILE_ERR_SYNTAX;
@@ -3934,6 +4987,7 @@ static zod_config_file_result parse_line(config_file_parser *ps, zod_string_view
         case ZOD_CONFIG_FILE_SCF:
             return config_file_line_scf(ps, line);
         case ZOD_CONFIG_FILE_ZCF:
+        case ZOD_CONFIG_FILE_CFG:
             break;
     }
 
@@ -3949,7 +5003,7 @@ static zod_config_file_result finish(config_file_parser *ps) {
 
 static int kind_is_valid(zod_config_file_kind kind) {
     return kind == ZOD_CONFIG_FILE_INI || kind == ZOD_CONFIG_FILE_SCF ||
-           kind == ZOD_CONFIG_FILE_ZCF;
+           kind == ZOD_CONFIG_FILE_ZCF || kind == ZOD_CONFIG_FILE_CFG;
 }
 
 zod_config_file_result zod_config_file_parse_at(zod_config_file_kind kind, const char *text,
@@ -3966,6 +5020,9 @@ zod_config_file_result zod_config_file_parse_at(zod_config_file_kind kind, const
     }
     if (len >= BOM_LEN && memcmp(text, BOM, BOM_LEN) == 0) {
         pos = BOM_LEN;
+    }
+    if (kind == ZOD_CONFIG_FILE_CFG) {
+        return config_file_parse_cfg(text == NULL ? NULL : text + pos, len - pos, sink, out_pos);
     }
 
     while (pos < len) {
@@ -4108,6 +5165,156 @@ zod_config_file_result zod_config_file_load(zod_config_file_kind kind, const cha
 
     res = parse_open(kind, &file, sink, out_line);
     zod_file_close(&file);
+
+    return res;
+}
+#include <string.h>
+
+#define STATEMENT_END ';'
+#define QUOTE         '"'
+#define GROUP_OPEN    '['
+#define GROUP_CLOSE   ']'
+#define SLASH         '/'
+
+typedef struct cfg_cursor {
+    const char  *text;
+    size_t       len;
+    size_t       pos;
+    unsigned int line;
+} cfg_cursor;
+
+static int is_comment_start(const cfg_cursor *cur) {
+    char ch = cur->text[cur->pos];
+
+    if (ch == '#') {
+        return 1;
+    }
+
+    return ch == SLASH && cur->pos + 1 < cur->len && cur->text[cur->pos + 1] == SLASH;
+}
+
+static void skip_blank(cfg_cursor *cur) {
+    while (cur->pos < cur->len && config_file_is_space(cur->text[cur->pos])) {
+        cur->line += cur->text[cur->pos] == '\n';
+        cur->pos++;
+    }
+}
+
+static void skip_comment(cfg_cursor *cur) {
+    while (cur->pos < cur->len && cur->text[cur->pos] != '\n') {
+        cur->pos++;
+    }
+}
+
+static zod_config_file_result parse_group(config_file_parser *ps, cfg_cursor *cur) {
+    size_t          begin = ++cur->pos;
+    zod_string_view name;
+
+    while (cur->pos < cur->len && cur->text[cur->pos] != GROUP_CLOSE &&
+           cur->text[cur->pos] != '\n' && cur->text[cur->pos] != '\0') {
+        cur->pos++;
+    }
+    if (cur->pos >= cur->len || cur->text[cur->pos] != GROUP_CLOSE) {
+        return ZOD_CONFIG_FILE_ERR_SYNTAX;
+    }
+
+    name.data = cur->text + begin;
+    name.len  = cur->pos - begin;
+    cur->pos++;
+
+    while (cur->pos < cur->len && (cur->text[cur->pos] == ' ' || cur->text[cur->pos] == '\t' ||
+                                   cur->text[cur->pos] == '\r')) {
+        cur->pos++;
+    }
+    if (cur->pos < cur->len && cur->text[cur->pos] != '\n' &&
+        cur->text[cur->pos] != STATEMENT_END && !is_comment_start(cur)) {
+        return ZOD_CONFIG_FILE_ERR_SYNTAX;
+    }
+
+    return config_file_switch_group(ps, config_file_trim(name));
+}
+
+static zod_config_file_result cfg_parse_statement(config_file_parser *ps, cfg_cursor *cur) {
+    size_t          begin   = cur->pos;
+    int             quoted  = 0;
+    size_t          key_len = 0;
+    zod_string_view statement;
+    zod_string_view key;
+    zod_string_view value;
+
+    while (cur->pos < cur->len) {
+        char ch = cur->text[cur->pos];
+
+        if (ch == '\0') {
+            return ZOD_CONFIG_FILE_ERR_SYNTAX;
+        }
+        if (ch == '\n') {
+            cur->line++;
+        }
+        if (ch == QUOTE) {
+            quoted = !quoted;
+        } else if (ch == STATEMENT_END && !quoted) {
+            break;
+        }
+        cur->pos++;
+    }
+    if (cur->pos >= cur->len) {
+        return ZOD_CONFIG_FILE_ERR_SYNTAX;
+    }
+
+    statement.data = cur->text + begin;
+    statement.len  = cur->pos - begin;
+    cur->pos++;
+    statement = config_file_trim(statement);
+
+    while (key_len < statement.len && !config_file_is_space(statement.data[key_len])) {
+        key_len++;
+    }
+    key.data   = statement.data;
+    key.len    = key_len;
+    value.data = statement.data + key_len;
+    value.len  = statement.len - key_len;
+
+    return config_file_emit_raw_entry(ps, key, config_file_trim(value));
+}
+
+zod_config_file_result config_file_parse_cfg(const char *text, size_t len,
+                                             const zod_config_file_sink *sink,
+                                             zod_config_file_pos        *out_pos) {
+    config_file_parser ps  = { .kind = ZOD_CONFIG_FILE_CFG, .sink = sink, .line = 0, .depth = 0 };
+    cfg_cursor         cur = { .text = text, .len = len, .pos = 0, .line = 1 };
+    zod_config_file_result res = ZOD_CONFIG_FILE_OK;
+
+    for (;;) {
+        skip_blank(&cur);
+        if (cur.pos >= cur.len) {
+            break;
+        }
+
+        ps.line = cur.line;
+        if (cur.text[cur.pos] == STATEMENT_END) {
+            cur.pos++;
+            continue;
+        }
+        if (is_comment_start(&cur)) {
+            skip_comment(&cur);
+            continue;
+        }
+
+        res = cur.text[cur.pos] == GROUP_OPEN ? parse_group(&ps, &cur)
+                                              : cfg_parse_statement(&ps, &cur);
+        if (res != ZOD_CONFIG_FILE_OK) {
+            break;
+        }
+    }
+
+    if (res == ZOD_CONFIG_FILE_OK && ps.depth > 0) {
+        res = config_file_emit_end(&ps);
+    }
+    if (res != ZOD_CONFIG_FILE_OK && out_pos != NULL) {
+        out_pos->line   = ps.line;
+        out_pos->column = 0;
+    }
 
     return res;
 }
@@ -4363,7 +5570,7 @@ static zod_config_file_result emit_entry(zcf_parser *zp, const statement *st) {
     return config_file_emit_entry(&zp->ps, st->words[0].text, value);
 }
 
-static zod_config_file_result parse_statement(zcf_parser *zp, const config_zcf_token *first) {
+static zod_config_file_result zcf_parse_statement(zcf_parser *zp, const config_zcf_token *first) {
     statement              st = { .line = first->line };
     config_zcf_token       end;
     zod_config_file_result res;
@@ -4417,7 +5624,7 @@ static zod_config_file_result parse_next(zcf_parser *zp, int *done) {
         case CONFIG_ZCF_WORD:
         case CONFIG_ZCF_NUMBER:
         case CONFIG_ZCF_STRING:
-            return parse_statement(zp, &token);
+            return zcf_parse_statement(zp, &token);
         default:
             return fail_at(zp, token.line, token.column, ZOD_CONFIG_FILE_ERR_SYNTAX);
     }
@@ -4440,6 +5647,602 @@ zod_config_file_result config_file_parse_zcf(const char *text, size_t len,
 
     return res;
 }
+#include <string.h>
+
+#ifndef ZOD_SYS_CONFIG_WRITER_INTERNAL_H
+#define ZOD_SYS_CONFIG_WRITER_INTERNAL_H
+
+#define CONFIG_WRITER_INDENT     2u
+#define CONFIG_WRITER_QUOTES_LEN 2u
+
+typedef struct config_writer_format {
+    unsigned int max_depth;
+    zod_config_file_result (*check_group)(const char *kind, const char *name);
+    zod_config_file_result (*check_entry)(const char *verb, const char *key, const char *value);
+
+    size_t (*line_len)(const char *verb, const char *key, const char *value, int value_in_quotes);
+    zod_config_file_result (*entry)(zod_config_writer *w, const char *verb, const char *key,
+                                    const char *value, int value_in_quotes, const char *comment);
+    zod_config_file_result (*end)(zod_config_writer *w, const char *comment);
+} config_writer_format;
+
+ZOD_INTERNAL extern const config_writer_format config_writer_cfg;
+ZOD_INTERNAL extern const config_writer_format config_writer_zcf;
+ZOD_INTERNAL extern const config_writer_format config_writer_ini;
+ZOD_INTERNAL extern const config_writer_format config_writer_scf;
+
+ZOD_INTERNAL zod_config_file_result config_writer_put(zod_config_writer *w, const char *text,
+                                                      size_t len);
+ZOD_INTERNAL zod_config_file_result config_writer_puts(zod_config_writer *w, const char *text);
+ZOD_INTERNAL zod_config_file_result config_writer_indent(zod_config_writer *w, unsigned int depth);
+ZOD_INTERNAL zod_config_file_result config_writer_comment(zod_config_writer *w, unsigned int depth,
+                                                          const char *comment);
+ZOD_INTERNAL int                    config_writer_has_break(const char *text);
+ZOD_INTERNAL int                    config_writer_is_bare(const char *text);
+
+ZOD_INTERNAL int                    config_writer_blank_edge(const char *text);
+ZOD_INTERNAL int                    config_writer_value_is_clean(const char *value);
+ZOD_INTERNAL zod_config_file_result config_writer_check_name(const char *name,
+                                                             const char *forbidden);
+ZOD_INTERNAL zod_config_file_result config_writer_flat_header(zod_config_writer *w,
+                                                              const char        *prefix,
+                                                              const char        *suffix);
+
+#endif
+
+#define SPACES     "                "
+#define SPACES_LEN 16u
+
+static const config_writer_format *format_of(zod_config_file_kind kind) {
+    switch (kind) {
+        case ZOD_CONFIG_FILE_CFG:
+            return &config_writer_cfg;
+        case ZOD_CONFIG_FILE_ZCF:
+            return &config_writer_zcf;
+        case ZOD_CONFIG_FILE_INI:
+            return &config_writer_ini;
+        case ZOD_CONFIG_FILE_SCF:
+            return &config_writer_scf;
+        default:
+            return NULL;
+    }
+}
+
+int config_writer_has_break(const char *text) {
+    return text != NULL && strpbrk(text, "\r\n") != NULL;
+}
+
+int config_writer_blank_edge(const char *text) {
+    size_t len = strlen(text);
+
+    return len > 0 &&
+           (text[0] == ' ' || text[0] == '\t' || text[len - 1] == ' ' || text[len - 1] == '\t');
+}
+
+int config_writer_value_is_clean(const char *value) {
+    return value == NULL || strpbrk(value, "\"\r\n") == NULL;
+}
+
+zod_config_file_result config_writer_check_name(const char *name, const char *forbidden) {
+    if (name[0] == '\0' || config_writer_blank_edge(name) || strpbrk(name, forbidden) != NULL) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+
+    return ZOD_CONFIG_FILE_OK;
+}
+
+zod_config_file_result config_writer_flat_header(zod_config_writer *w, const char *prefix,
+                                                 const char *suffix) {
+    zod_config_writer_level *level = &w->levels[0];
+
+    if (w->depth == 0 || level->written) {
+        return w->failed;
+    }
+    level->written = 1;
+    if (w->wrote_any) {
+        config_writer_puts(w, "\n");
+    }
+    config_writer_comment(w, 0, level->comment);
+    config_writer_puts(w, prefix);
+    config_writer_puts(w, level->name);
+
+    return config_writer_puts(w, suffix);
+}
+
+int config_writer_is_bare(const char *text) {
+    if (text == NULL || text[0] == '\0' || text[0] == '$') {
+        return 0;
+    }
+
+    return strpbrk(text, " \t\r\n\"{};,\\") == NULL && strstr(text, "//") == NULL &&
+           strstr(text, "/*") == NULL;
+}
+
+zod_config_file_result config_writer_put(zod_config_writer *w, const char *text, size_t len) {
+    zod_config_file_result res;
+
+    if (w->failed != ZOD_CONFIG_FILE_OK || len == 0) {
+        return w->failed;
+    }
+    res = w->write(w->output, text, len);
+    if (res != ZOD_CONFIG_FILE_OK) {
+        w->failed = res;
+        return res;
+    }
+    w->wrote_any = 1;
+
+    return ZOD_CONFIG_FILE_OK;
+}
+
+zod_config_file_result config_writer_puts(zod_config_writer *w, const char *text) {
+    return config_writer_put(w, text, strlen(text));
+}
+
+zod_config_file_result config_writer_indent(zod_config_writer *w, unsigned int depth) {
+    size_t left = (size_t)depth * CONFIG_WRITER_INDENT;
+
+    while (left > 0 && w->failed == ZOD_CONFIG_FILE_OK) {
+        size_t chunk = left < SPACES_LEN ? left : SPACES_LEN;
+
+        config_writer_put(w, SPACES, chunk);
+        left -= chunk;
+    }
+
+    return w->failed;
+}
+
+zod_config_file_result config_writer_comment(zod_config_writer *w, unsigned int depth,
+                                             const char *comment) {
+    if (comment == NULL) {
+        return w->failed;
+    }
+    config_writer_indent(w, depth);
+    config_writer_puts(w, "// ");
+    config_writer_puts(w, comment);
+
+    return config_writer_puts(w, "\n");
+}
+
+void zod_config_writer_init(zod_config_writer *w, zod_config_file_kind kind,
+                            zod_config_write_fn write, void *output) {
+    memset(w, 0, sizeof(*w));
+    w->kind   = kind;
+    w->write  = write;
+    w->output = output;
+}
+
+zod_config_file_result zod_config_write_begin_group(zod_config_writer *w, const char *kind,
+                                                    const char *name, const char *comment) {
+    const config_writer_format *format = format_of(w->kind);
+    zod_config_file_result      res;
+
+    if (format == NULL || name == NULL || config_writer_has_break(comment)) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+    if (w->failed != ZOD_CONFIG_FILE_OK) {
+        return w->failed;
+    }
+    res = format->check_group(kind, name);
+    if (res != ZOD_CONFIG_FILE_OK) {
+        return res;
+    }
+    if (w->depth >= format->max_depth) {
+        return ZOD_CONFIG_FILE_ERR_LIMIT;
+    }
+
+    w->levels[w->depth].kind    = kind;
+    w->levels[w->depth].name    = name;
+    w->levels[w->depth].comment = comment;
+    w->levels[w->depth].written = 0;
+    w->depth++;
+
+    return ZOD_CONFIG_FILE_OK;
+}
+
+zod_config_file_result zod_config_write_entry(zod_config_writer *w, const char *verb,
+                                              const char *key, const char *value,
+                                              int value_in_quotes, const char *comment) {
+    const config_writer_format *format = format_of(w->kind);
+    zod_config_file_result      res;
+
+    if (format == NULL || key == NULL || config_writer_has_break(comment)) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+    if (w->failed != ZOD_CONFIG_FILE_OK) {
+        return w->failed;
+    }
+    res = format->check_entry(verb, key, value);
+    if (res != ZOD_CONFIG_FILE_OK) {
+        return res;
+    }
+    if (w->max_line > 0 && format->line_len(verb, key, value, value_in_quotes) >= w->max_line) {
+        return ZOD_CONFIG_FILE_ERR_LIMIT;
+    }
+
+    return format->entry(w, verb, key, value, value_in_quotes, comment);
+}
+
+void zod_config_writer_set_max_line(zod_config_writer *w, size_t max_line) {
+    w->max_line = max_line;
+}
+
+zod_config_file_result zod_config_writer_status(const zod_config_writer *w) { return w->failed; }
+
+zod_config_file_result zod_config_write_finish(zod_config_writer *w) {
+    while (w->depth > 0 && w->failed == ZOD_CONFIG_FILE_OK) {
+        zod_config_write_end_group(w, NULL);
+    }
+    w->depth = 0;
+
+    return w->failed;
+}
+
+zod_config_file_result zod_config_write_end_group(zod_config_writer *w, const char *comment) {
+    const config_writer_format *format = format_of(w->kind);
+    zod_config_file_result      res;
+
+    if (format == NULL || w->depth == 0 || config_writer_has_break(comment)) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+    if (w->failed != ZOD_CONFIG_FILE_OK) {
+        return w->failed;
+    }
+    res = w->levels[w->depth - 1].written ? format->end(w, comment) : ZOD_CONFIG_FILE_OK;
+    w->depth--;
+
+    return res;
+}
+
+void zod_config_buffer_init(zod_config_buffer *buffer, char *data, size_t cap) {
+    buffer->data = data;
+    buffer->cap  = cap;
+    buffer->len  = 0;
+    if (cap > 0) {
+        data[0] = '\0';
+    }
+}
+
+zod_config_file_result zod_config_write_to_buffer(void *output, const char *text, size_t len) {
+    zod_config_buffer *buffer = (zod_config_buffer *)output;
+
+    if (len >= buffer->cap - buffer->len) {
+        return ZOD_CONFIG_FILE_ERR_IO;
+    }
+    memcpy(buffer->data + buffer->len, text, len);
+    buffer->len += len;
+    buffer->data[buffer->len] = '\0';
+
+    return ZOD_CONFIG_FILE_OK;
+}
+#include <string.h>
+
+#define CFG_MAX_DEPTH 1u
+
+static int cfg_is_blank(char ch) { return ch == ' ' || ch == '\t'; }
+
+static int is_word(const char *text) {
+    if (text[0] == '\0' || text[0] == '[' || text[0] == '#' || strstr(text, "//") == text) {
+        return 0;
+    }
+
+    return strpbrk(text, " \t\r\n;\"") == NULL;
+}
+
+static zod_config_file_result cfg_check_group(const char *kind, const char *name) {
+    size_t len = strlen(name);
+
+    (void)kind;
+    if (len == 0 || cfg_is_blank(name[0]) || cfg_is_blank(name[len - 1])) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+
+    return strpbrk(name, "[]\r\n") == NULL ? ZOD_CONFIG_FILE_OK : ZOD_CONFIG_FILE_ERR_ARG;
+}
+
+static zod_config_file_result cfg_check_entry(const char *verb, const char *key,
+                                              const char *value) {
+    if (!is_word(key) || (verb != NULL && !is_word(verb))) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+    if (value != NULL && strpbrk(value, "\"\r\n") != NULL) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+
+    return ZOD_CONFIG_FILE_OK;
+}
+
+static int cfg_has_text(const char *value) { return value != NULL && value[0] != '\0'; }
+
+static int cfg_is_quoted(const char *value, int value_in_quotes) {
+    return value_in_quotes || (cfg_has_text(value) && strpbrk(value, " \t;#") != NULL);
+}
+
+static size_t cfg_line_len(const char *verb, const char *key, const char *value,
+                           int value_in_quotes) {
+    size_t len = strlen(key) + (verb != NULL ? strlen(verb) + 1u : 0);
+
+    if (!value_in_quotes && !cfg_has_text(value)) {
+        return len;
+    }
+
+    return len + 1u + (cfg_has_text(value) ? strlen(value) : 0) +
+           (cfg_is_quoted(value, value_in_quotes) ? CONFIG_WRITER_QUOTES_LEN : 0);
+}
+
+static zod_config_file_result write_value(zod_config_writer *w, const char *value,
+                                          int value_in_quotes) {
+    int quoted = cfg_is_quoted(value, value_in_quotes);
+
+    config_writer_puts(w, " ");
+    if (quoted) {
+        config_writer_puts(w, "\"");
+    }
+    config_writer_puts(w, value);
+
+    return quoted ? config_writer_puts(w, "\"") : w->failed;
+}
+
+static zod_config_file_result cfg_entry(zod_config_writer *w, const char *verb, const char *key,
+                                        const char *value, int value_in_quotes,
+                                        const char *comment) {
+    config_writer_flat_header(w, "[", "]\n");
+    config_writer_comment(w, 0, comment);
+    if (verb != NULL) {
+        config_writer_puts(w, verb);
+        config_writer_puts(w, " ");
+    }
+    config_writer_puts(w, key);
+    if (value_in_quotes || cfg_has_text(value)) {
+        write_value(w, value == NULL ? "" : value, value_in_quotes);
+    }
+
+    return config_writer_puts(w, ";\n");
+}
+
+static zod_config_file_result cfg_end(zod_config_writer *w, const char *comment) {
+    (void)comment;
+
+    return w->failed;
+}
+
+const config_writer_format config_writer_cfg = { CFG_MAX_DEPTH, cfg_check_group, cfg_check_entry,
+                                                 cfg_line_len,  cfg_entry,       cfg_end };
+#include <string.h>
+
+static zod_config_file_result ini_check_group(const char *kind, const char *name) {
+    (void)kind;
+
+    return config_writer_check_name(name, "[]\r\n");
+}
+
+static zod_config_file_result ini_check_entry(const char *verb, const char *key,
+                                              const char *value) {
+    (void)verb;
+    if (config_writer_check_name(key, "=\r\n") != ZOD_CONFIG_FILE_OK || key[0] == '[' ||
+        key[0] == '#' || strstr(key, "//") == key) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+
+    return config_writer_value_is_clean(value) ? ZOD_CONFIG_FILE_OK : ZOD_CONFIG_FILE_ERR_ARG;
+}
+
+static int ini_has_text(const char *value) { return value != NULL && value[0] != '\0'; }
+
+static int ini_is_quoted(const char *value, int value_in_quotes) {
+    return value_in_quotes ||
+           (ini_has_text(value) && (config_writer_blank_edge(value) || strchr(value, '#') != NULL));
+}
+
+static size_t ini_line_len(const char *verb, const char *key, const char *value,
+                           int value_in_quotes) {
+    (void)verb;
+
+    return strlen(key) + 1u + (ini_has_text(value) ? strlen(value) : 0) +
+           (ini_is_quoted(value, value_in_quotes) ? CONFIG_WRITER_QUOTES_LEN : 0);
+}
+
+static zod_config_file_result ini_entry(zod_config_writer *w, const char *verb, const char *key,
+                                        const char *value, int value_in_quotes,
+                                        const char *comment) {
+    int has_value = ini_has_text(value);
+    int quoted    = ini_is_quoted(value, value_in_quotes);
+
+    (void)verb;
+    if (w->depth == 0) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+    config_writer_flat_header(w, "[", "]\n");
+    config_writer_comment(w, 0, comment);
+    config_writer_puts(w, key);
+    config_writer_puts(w, "=");
+    if (quoted) {
+        config_writer_puts(w, "\"");
+    }
+    if (has_value) {
+        config_writer_puts(w, value);
+    }
+    if (quoted) {
+        config_writer_puts(w, "\"");
+    }
+
+    return config_writer_puts(w, "\n");
+}
+
+static zod_config_file_result ini_end(zod_config_writer *w, const char *comment) {
+    (void)comment;
+
+    return w->failed;
+}
+
+const config_writer_format config_writer_ini = { 1u,           ini_check_group, ini_check_entry,
+                                                 ini_line_len, ini_entry,       ini_end };
+#include <string.h>
+
+#define SCF_GROUP_PREFIX ":/"
+
+static zod_config_file_result scf_check_group(const char *kind, const char *name) {
+    (void)kind;
+
+    return config_writer_check_name(name, "\r\n");
+}
+
+static zod_config_file_result scf_check_entry(const char *verb, const char *key,
+                                              const char *value) {
+    (void)verb;
+    if (key[0] == '\0' || strpbrk(key, " \t\r\n") != NULL || key[0] == '#' ||
+        strstr(key, "//") == key || strstr(key, SCF_GROUP_PREFIX) == key) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+
+    return config_writer_value_is_clean(value) ? ZOD_CONFIG_FILE_OK : ZOD_CONFIG_FILE_ERR_ARG;
+}
+
+static int scf_has_text(const char *value) { return value != NULL && value[0] != '\0'; }
+
+static int scf_is_quoted(const char *value, int value_in_quotes) {
+    return value_in_quotes || !scf_has_text(value) || config_writer_blank_edge(value) ||
+           strchr(value, '#') != NULL;
+}
+
+static size_t scf_line_len(const char *verb, const char *key, const char *value,
+                           int value_in_quotes) {
+    (void)verb;
+
+    return strlen(key) + 1u + (scf_has_text(value) ? strlen(value) : 0) +
+           (scf_is_quoted(value, value_in_quotes) ? CONFIG_WRITER_QUOTES_LEN : 0);
+}
+
+static zod_config_file_result scf_entry(zod_config_writer *w, const char *verb, const char *key,
+                                        const char *value, int value_in_quotes,
+                                        const char *comment) {
+    int has_value = scf_has_text(value);
+    int quoted    = scf_is_quoted(value, value_in_quotes);
+
+    (void)verb;
+    if (w->depth == 0) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+    config_writer_flat_header(w, SCF_GROUP_PREFIX, "\n");
+    config_writer_comment(w, 0, comment);
+    config_writer_puts(w, key);
+    config_writer_puts(w, " ");
+    if (quoted) {
+        config_writer_puts(w, "\"");
+    }
+    if (has_value) {
+        config_writer_puts(w, value);
+    }
+    if (quoted) {
+        config_writer_puts(w, "\"");
+    }
+
+    return config_writer_puts(w, "\n");
+}
+
+static zod_config_file_result scf_end(zod_config_writer *w, const char *comment) {
+    (void)comment;
+
+    return w->failed;
+}
+
+const config_writer_format config_writer_scf = { 1u,           scf_check_group, scf_check_entry,
+                                                 scf_line_len, scf_entry,       scf_end };
+#include <string.h>
+
+static zod_config_file_result zcf_check_group(const char *kind, const char *name) {
+    if (!config_writer_is_bare(name)) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+    if (kind != NULL && kind[0] != '\0' && !config_writer_is_bare(kind)) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+
+    return ZOD_CONFIG_FILE_OK;
+}
+
+static zod_config_file_result zcf_check_entry(const char *verb, const char *key,
+                                              const char *value) {
+    (void)verb;
+    if (!config_writer_is_bare(key)) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+
+    return value == NULL || strpbrk(value, "\"\\\r\n") == NULL ? ZOD_CONFIG_FILE_OK
+                                                               : ZOD_CONFIG_FILE_ERR_ARG;
+}
+
+static void write_header(zod_config_writer *w, unsigned int index) {
+    zod_config_writer_level *level = &w->levels[index];
+
+    if (index == 0 && w->wrote_any) {
+        config_writer_puts(w, "\n");
+    }
+    config_writer_comment(w, index, level->comment);
+    config_writer_indent(w, index);
+    if (level->kind != NULL && level->kind[0] != '\0') {
+        config_writer_puts(w, level->kind);
+        config_writer_puts(w, " ");
+    }
+    config_writer_puts(w, level->name);
+    config_writer_puts(w, " {\n");
+    level->written = 1;
+}
+
+static int zcf_is_quoted(const char *value, int value_in_quotes) {
+    return value_in_quotes || !config_writer_is_bare(value);
+}
+
+static size_t zcf_line_len(const char *verb, const char *key, const char *value,
+                           int value_in_quotes) {
+    (void)verb;
+
+    return strlen(key) + 1u + (value != NULL ? strlen(value) : 0) +
+           (zcf_is_quoted(value, value_in_quotes) ? CONFIG_WRITER_QUOTES_LEN : 0);
+}
+
+static zod_config_file_result zcf_entry(zod_config_writer *w, const char *verb, const char *key,
+                                        const char *value, int value_in_quotes,
+                                        const char *comment) {
+    unsigned int index;
+
+    (void)verb;
+    if (w->depth == 0) {
+        return ZOD_CONFIG_FILE_ERR_ARG;
+    }
+    for (index = 0; index < w->depth; index++) {
+        if (!w->levels[index].written) {
+            write_header(w, index);
+        }
+    }
+    config_writer_comment(w, w->depth, comment);
+    config_writer_indent(w, w->depth);
+    config_writer_puts(w, key);
+    config_writer_puts(w, " ");
+    if (!zcf_is_quoted(value, value_in_quotes)) {
+        config_writer_puts(w, value);
+    } else {
+        config_writer_puts(w, "\"");
+        config_writer_puts(w, value == NULL ? "" : value);
+        config_writer_puts(w, "\"");
+    }
+
+    return config_writer_puts(w, "\n");
+}
+
+static zod_config_file_result zcf_end(zod_config_writer *w, const char *comment) {
+    config_writer_indent(w, w->depth - 1u);
+    config_writer_puts(w, "}");
+    if (comment != NULL) {
+        config_writer_puts(w, " // ");
+        config_writer_puts(w, comment);
+    }
+
+    return config_writer_puts(w, "\n");
+}
+
+const config_writer_format config_writer_zcf = {
+    ZOD_CONFIG_WRITER_MAX_DEPTH, zcf_check_group, zcf_check_entry, zcf_line_len, zcf_entry, zcf_end
+};
 
 #include <string.h>
 
@@ -7276,9 +9079,11 @@ typedef enum wait_kind {
 } wait_kind;
 
 typedef struct net_state {
-    zod_net_policy policy;
-    SOCKET         handle;
-    unsigned int   is_open;
+    zod_net_policy     policy;
+    SOCKET             handle;
+    unsigned int       is_open;
+    unsigned int       connecting;
+    unsigned long long connect_deadline_ns;
 } net_state;
 
 typedef char net_state_must_fit[sizeof(net_state) <= ZOD_NET_SOCKET_STORAGE_SIZE ? 1 : -1];
@@ -7307,6 +9112,29 @@ static const net_state *state_of_const(const zod_net_socket *handle) {
 }
 
 static int is_open(const net_state *state) { return state->is_open != 0; }
+
+static int is_connected(const net_state *state) { return is_open(state) && !state->connecting; }
+
+static unsigned long long deadline_after(unsigned long long timeout_ns) {
+    unsigned long long now = zod_time_ticks_ns();
+
+    if (timeout_ns == WAIT_FOREVER || timeout_ns > WAIT_FOREVER - now) {
+        return WAIT_FOREVER;
+    }
+
+    return now + timeout_ns;
+}
+
+static unsigned long long remaining_ns(unsigned long long deadline_ns) {
+    unsigned long long now;
+
+    if (deadline_ns == WAIT_FOREVER) {
+        return WAIT_FOREVER;
+    }
+
+    now = zod_time_ticks_ns();
+    return now >= deadline_ns ? 0 : deadline_ns - now;
+}
 
 static int is_type(const net_state *state, zod_net_protocol type) {
     return state->policy.type == type;
@@ -7504,21 +9332,19 @@ zod_net_result zod_net_address_make(zod_net_address *address, const char *host,
     return ZOD_NET_OK;
 }
 
-zod_net_result zod_net_connect(zod_net_socket *handle, const zod_net_policy *policy,
-                               const char *host, unsigned short port) {
-    zod_net_address address;
-    zod_net_result  result = check_open(handle, policy, ZOD_NET_TCP);
-    SOCKET          native;
-    int             error     = 0;
-    int             error_len = (int)sizeof(error);
+zod_net_result zod_net_connect_begin(zod_net_socket *handle, const zod_net_policy *policy,
+                                     const zod_net_address *address) {
+    zod_net_result result = check_open(handle, policy, ZOD_NET_TCP);
+    SOCKET         native;
 
     if (result != ZOD_NET_OK) {
         return result;
     }
-
-    result = zod_net_address_make(&address, host, port);
-    if (result != ZOD_NET_OK) {
-        return result;
+    if (address == NULL) {
+        return ZOD_NET_ERR_ARG;
+    }
+    if (!winsock_ready()) {
+        return ZOD_NET_ERR_IO;
     }
 
     native = open_native(SOCK_STREAM, policy);
@@ -7529,22 +9355,104 @@ zod_net_result zod_net_connect(zod_net_socket *handle, const zod_net_policy *pol
         return ZOD_NET_ERR_IO;
     }
 
-    if (connect(native, (const struct sockaddr *)(const void *)sockaddr_of_const(&address),
-                (int)sizeof(struct sockaddr_in)) != 0) {
-        unsigned long long wait_ns = policy->protocol.tcp.connect_timeout_ns;
-
-        if (WSAGetLastError() != WSAEWOULDBLOCK ||
-            wait_socket(native, WAIT_CONNECTED, wait_ns == 0 ? WAIT_FOREVER : wait_ns) !=
-                ZOD_NET_OK ||
-            getsockopt(native, SOL_SOCKET, SO_ERROR, (char *)&error, &error_len) != 0 ||
-            error != 0) {
-            fail_close(native);
-            return ZOD_NET_ERR_CONNECT;
-        }
+    if (connect(native, (const struct sockaddr *)(const void *)sockaddr_of_const(address),
+                (int)sizeof(struct sockaddr_in)) == 0) {
+        store_open(handle, native, policy);
+        return ZOD_NET_OK;
+    }
+    if (WSAGetLastError() != WSAEWOULDBLOCK) {
+        fail_close(native);
+        return ZOD_NET_ERR_CONNECT;
     }
 
     store_open(handle, native, policy);
+    state_of(handle)->connecting = 1;
+    state_of(handle)->connect_deadline_ns =
+        policy->protocol.tcp.connect_timeout_ns == 0
+            ? WAIT_FOREVER
+            : deadline_after(policy->protocol.tcp.connect_timeout_ns);
+
+    return ZOD_NET_AGAIN;
+}
+
+static zod_net_result connect_failed(zod_net_socket *handle) {
+    zod_net_close(handle);
+    return ZOD_NET_ERR_CONNECT;
+}
+
+zod_net_result zod_net_connect_poll(zod_net_socket *handle) {
+    net_state     *state;
+    zod_net_result waited;
+    int            error     = 0;
+    int            error_len = (int)sizeof(error);
+
+    if (handle == NULL) {
+        return ZOD_NET_ERR_ARG;
+    }
+
+    state = state_of(handle);
+    if (!is_open(state)) {
+        return ZOD_NET_ERR_STATE;
+    }
+    if (!state->connecting) {
+        return ZOD_NET_OK;
+    }
+
+    waited = wait_socket(state->handle, WAIT_CONNECTED, 0);
+    if (waited == ZOD_NET_AGAIN) {
+        return remaining_ns(state->connect_deadline_ns) == 0 ? connect_failed(handle)
+                                                             : ZOD_NET_AGAIN;
+    }
+    if (waited != ZOD_NET_OK) {
+        return connect_failed(handle);
+    }
+
+    if (getsockopt(state->handle, SOL_SOCKET, SO_ERROR, (char *)&error, &error_len) != 0 ||
+        error != 0) {
+        return connect_failed(handle);
+    }
+
+    state->connecting = 0;
     return ZOD_NET_OK;
+}
+
+zod_net_result zod_net_connect(zod_net_socket *handle, const zod_net_policy *policy,
+                               const char *host, unsigned short port) {
+    zod_net_address address;
+    zod_net_result  result = check_open(handle, policy, ZOD_NET_TCP);
+
+    if (result != ZOD_NET_OK) {
+        return result;
+    }
+
+    result = zod_net_address_make(&address, host, port);
+    if (result != ZOD_NET_OK) {
+        return result;
+    }
+
+    result = zod_net_connect_begin(handle, policy, &address);
+    while (result == ZOD_NET_AGAIN) {
+        wait_socket(state_of(handle)->handle, WAIT_CONNECTED,
+                    remaining_ns(state_of(handle)->connect_deadline_ns));
+        result = zod_net_connect_poll(handle);
+    }
+
+    return result;
+}
+
+zod_net_state zod_net_state_of(const zod_net_socket *handle) {
+    const net_state *state;
+
+    if (handle == NULL) {
+        return ZOD_NET_STATE_CLOSED;
+    }
+
+    state = state_of_const(handle);
+    if (!is_open(state)) {
+        return ZOD_NET_STATE_CLOSED;
+    }
+
+    return state->connecting ? ZOD_NET_STATE_CONNECTING : ZOD_NET_STATE_OPEN;
 }
 
 zod_net_result zod_net_listen(zod_net_socket *server, const zod_net_policy *policy,
@@ -7677,7 +9585,7 @@ zod_net_result zod_net_send(zod_net_socket *handle, const void *buffer, size_t l
     }
 
     state = state_of_const(handle);
-    if (!is_open(state)) {
+    if (!is_connected(state)) {
         return ZOD_NET_ERR_STATE;
     }
     if (!is_type(state, ZOD_NET_TCP)) {
@@ -7724,7 +9632,7 @@ zod_net_result zod_net_recv(zod_net_socket *handle, void *buffer, size_t capacit
     }
 
     state = state_of_const(handle);
-    if (!is_open(state)) {
+    if (!is_connected(state)) {
         return ZOD_NET_ERR_STATE;
     }
     if (!is_type(state, ZOD_NET_TCP)) {
@@ -7908,8 +9816,10 @@ void zod_net_close(zod_net_socket *handle) {
 #define FD_NONE_PLUS_ONE 0
 
 typedef struct net_state {
-    zod_net_policy policy;
-    int            fd_plus_one;
+    zod_net_policy     policy;
+    int                fd_plus_one;
+    int                connecting;
+    unsigned long long connect_deadline_ns;
 } net_state;
 
 typedef char net_state_must_fit[sizeof(net_state) <= ZOD_NET_SOCKET_STORAGE_SIZE ? 1 : -1];
@@ -7927,6 +9837,8 @@ static int is_type(const net_state *state, zod_net_protocol type) {
 }
 
 static int is_open(const net_state *state) { return state->fd_plus_one != FD_NONE_PLUS_ONE; }
+
+static int is_connected(const net_state *state) { return is_open(state) && !state->connecting; }
 
 static int fd_of(const net_state *state) { return state->fd_plus_one - 1; }
 
@@ -8157,21 +10069,16 @@ zod_net_result zod_net_address_make(zod_net_address *address, const char *host,
     return ZOD_NET_OK;
 }
 
-zod_net_result zod_net_connect(zod_net_socket *handle, const zod_net_policy *policy,
-                               const char *host, unsigned short port) {
-    zod_net_address address;
-    zod_net_result  result = check_open(handle, policy, ZOD_NET_TCP);
-    int             fd;
-    int             error     = 0;
-    socklen_t       error_len = (socklen_t)sizeof(error);
+zod_net_result zod_net_connect_begin(zod_net_socket *handle, const zod_net_policy *policy,
+                                     const zod_net_address *address) {
+    zod_net_result result = check_open(handle, policy, ZOD_NET_TCP);
+    int            fd;
 
     if (result != ZOD_NET_OK) {
         return result;
     }
-
-    result = zod_net_address_make(&address, host, port);
-    if (result != ZOD_NET_OK) {
-        return result;
+    if (address == NULL) {
+        return ZOD_NET_ERR_ARG;
     }
 
     fd = open_fd(SOCK_STREAM, policy);
@@ -8182,20 +10089,103 @@ zod_net_result zod_net_connect(zod_net_socket *handle, const zod_net_policy *pol
         return ZOD_NET_ERR_IO;
     }
 
-    if (connect(fd, (const struct sockaddr *)(const void *)sockaddr_of_const(&address),
-                (socklen_t)sizeof(struct sockaddr_in)) < 0) {
-        unsigned long long wait_ns = policy->protocol.tcp.connect_timeout_ns;
-
-        if (errno != EINPROGRESS ||
-            wait_fd(fd, POLLOUT, wait_ns == 0 ? WAIT_FOREVER : wait_ns) != ZOD_NET_OK ||
-            getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &error_len) < 0 || error != 0) {
-            fail_close(fd);
-            return ZOD_NET_ERR_CONNECT;
-        }
+    if (connect(fd, (const struct sockaddr *)(const void *)sockaddr_of_const(address),
+                (socklen_t)sizeof(struct sockaddr_in)) == 0) {
+        store_open(handle, fd, policy);
+        return ZOD_NET_OK;
+    }
+    if (errno != EINPROGRESS) {
+        fail_close(fd);
+        return ZOD_NET_ERR_CONNECT;
     }
 
     store_open(handle, fd, policy);
+    state_of(handle)->connecting = 1;
+    state_of(handle)->connect_deadline_ns =
+        policy->protocol.tcp.connect_timeout_ns == 0
+            ? WAIT_FOREVER
+            : deadline_after(policy->protocol.tcp.connect_timeout_ns);
+
+    return ZOD_NET_AGAIN;
+}
+
+static zod_net_result connect_failed(zod_net_socket *handle) {
+    zod_net_close(handle);
+    return ZOD_NET_ERR_CONNECT;
+}
+
+zod_net_result zod_net_connect_poll(zod_net_socket *handle) {
+    net_state     *state;
+    zod_net_result waited;
+    int            error     = 0;
+    socklen_t      error_len = (socklen_t)sizeof(error);
+
+    if (handle == NULL) {
+        return ZOD_NET_ERR_ARG;
+    }
+
+    state = state_of(handle);
+    if (!is_open(state)) {
+        return ZOD_NET_ERR_STATE;
+    }
+    if (!state->connecting) {
+        return ZOD_NET_OK;
+    }
+
+    waited = wait_fd(fd_of(state), POLLOUT, 0);
+    if (waited == ZOD_NET_AGAIN) {
+        return remaining_ns(state->connect_deadline_ns) == 0 ? connect_failed(handle)
+                                                             : ZOD_NET_AGAIN;
+    }
+    if (waited != ZOD_NET_OK) {
+        return connect_failed(handle);
+    }
+
+    if (getsockopt(fd_of(state), SOL_SOCKET, SO_ERROR, &error, &error_len) < 0 || error != 0) {
+        return connect_failed(handle);
+    }
+
+    state->connecting = 0;
     return ZOD_NET_OK;
+}
+
+zod_net_result zod_net_connect(zod_net_socket *handle, const zod_net_policy *policy,
+                               const char *host, unsigned short port) {
+    zod_net_address address;
+    zod_net_result  result = check_open(handle, policy, ZOD_NET_TCP);
+
+    if (result != ZOD_NET_OK) {
+        return result;
+    }
+
+    result = zod_net_address_make(&address, host, port);
+    if (result != ZOD_NET_OK) {
+        return result;
+    }
+
+    result = zod_net_connect_begin(handle, policy, &address);
+    while (result == ZOD_NET_AGAIN) {
+        wait_fd(fd_of(state_of(handle)), POLLOUT,
+                remaining_ns(state_of(handle)->connect_deadline_ns));
+        result = zod_net_connect_poll(handle);
+    }
+
+    return result;
+}
+
+zod_net_state zod_net_state_of(const zod_net_socket *handle) {
+    const net_state *state;
+
+    if (handle == NULL) {
+        return ZOD_NET_STATE_CLOSED;
+    }
+
+    state = state_of_const(handle);
+    if (!is_open(state)) {
+        return ZOD_NET_STATE_CLOSED;
+    }
+
+    return state->connecting ? ZOD_NET_STATE_CONNECTING : ZOD_NET_STATE_OPEN;
 }
 
 zod_net_result zod_net_listen(zod_net_socket *server, const zod_net_policy *policy,
@@ -8323,7 +10313,7 @@ zod_net_result zod_net_send(zod_net_socket *handle, const void *buffer, size_t l
     }
 
     state = state_of_const(handle);
-    if (!is_open(state)) {
+    if (!is_connected(state)) {
         return ZOD_NET_ERR_STATE;
     }
     if (!is_type(state, ZOD_NET_TCP)) {
@@ -8369,7 +10359,7 @@ zod_net_result zod_net_recv(zod_net_socket *handle, void *buffer, size_t capacit
     }
 
     state = state_of_const(handle);
-    if (!is_open(state)) {
+    if (!is_connected(state)) {
         return ZOD_NET_ERR_STATE;
     }
     if (!is_type(state, ZOD_NET_TCP)) {

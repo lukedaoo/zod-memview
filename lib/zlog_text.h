@@ -1,4 +1,4 @@
-// Turns memlog messages into text lines, one line per record.
+// Turns memtrack messages into text lines, one line per record.
 //
 // One zlog_text holds what one log has said so far: the names its events refer to by id.
 // Keep one per log (per client for a server). Feed it messages in order.
@@ -47,7 +47,7 @@ typedef struct zlog_text_label {
 
 typedef struct zlog_text {
     FILE              *out;
-    zod_memlog_hello   hello;
+    zod_memtrack_hello hello;
     unsigned long long messages;
     unsigned long long damage_at;  // 1-based message number, 0 = none
     zlog_text_name     files[ZLOG_TEXT_MAX_FILES];
@@ -58,9 +58,9 @@ typedef struct zlog_text {
 } zlog_text;
 
 void             zlog_text_init(zlog_text *state, FILE *out);
-zlog_text_result zlog_text_message(zlog_text *state, zod_memlog_type type,
-                                   const zod_memlog_msg *message);
-zlog_text_result zlog_text_dump(zlog_text *state, zod_memlog_reader *reader);
+zlog_text_result zlog_text_message(zlog_text *state, zod_memtrack_msg_type type,
+                                   const zod_memtrack_msg *message);
+zlog_text_result zlog_text_dump(zlog_text *state, zod_memtrack_reader *reader);
 
 unsigned long long zlog_text_damage_at(const zlog_text *state);
 zlog_text_label    zlog_text_file(const zlog_text *state, unsigned long long id);
@@ -78,18 +78,19 @@ zlog_text_label    zlog_text_file(const zlog_text *state, unsigned long long id)
 
 typedef zlog_text_label label;
 
-static zlog_text_result show_batch(zlog_text *state, const zod_memlog_rbatch *batch);
+static zlog_text_result show_batch(zlog_text *state, const zod_memtrack_rbatch *batch);
 static void             show_hello(zlog_text *state);
-static void show_text(zlog_text *state, zod_memlog_type type, const zod_memlog_text *text);
-static void show_policy(zlog_text *state, const zod_memlog_policy_text *policy);
+static void show_text(zlog_text *state, zod_memtrack_msg_type type, const zod_memtrack_text *text);
+static void show_policy(zlog_text *state, const zod_memtrack_policy_text *policy);
 static void show_event(zlog_text *state, const zod_mem_event *event);
-static void show_drop(zlog_text *state, const zod_memlog_drop *drop);
+static void show_drop(zlog_text *state, const zod_memtrack_drop *drop);
 static zlog_text_result show_damage(zlog_text *state, unsigned long long message_number,
-                                    zod_memlog_result result);
+                                    zod_memtrack_result result);
 
-static void remember_text(zlog_text *state, zod_memlog_type type, const zod_memlog_text *text);
-static void copy_name(char *slot, const zod_memlog_text *text);
-static void remember_policy(zlog_text *state, const zod_memlog_policy_text *policy);
+static void remember_text(zlog_text *state, zod_memtrack_msg_type type,
+                          const zod_memtrack_text *text);
+static void copy_name(char *slot, const zod_memtrack_text *text);
+static void remember_policy(zlog_text *state, const zod_memtrack_policy_text *policy);
 
 static label tag_label(const zlog_text *state, unsigned int id);
 static label thread_label(const zlog_text *state, unsigned int id);
@@ -108,20 +109,20 @@ void zlog_text_init(zlog_text *state, FILE *out) {
 
 unsigned long long zlog_text_damage_at(const zlog_text *state) { return state->damage_at; }
 
-zlog_text_result zlog_text_dump(zlog_text *state, zod_memlog_reader *reader) {
+zlog_text_result zlog_text_dump(zlog_text *state, zod_memtrack_reader *reader) {
     for (;;) {
-        zod_memlog_type   type;
-        zod_memlog_msg    message;
-        zod_memlog_result result = zod_memlog_next(reader, &type, &message);
+        zod_memtrack_msg_type type;
+        zod_memtrack_msg      message;
+        zod_memtrack_result   result = zod_memtrack_next(reader, &type, &message);
 
-        if (result == ZOD_MEMLOG_END || result == ZOD_MEMLOG_AGAIN) {
+        if (result == ZOD_MEMTRACK_END || result == ZOD_MEMTRACK_AGAIN) {
             return ZLOG_TEXT_OK;
         }
-        if (result == ZOD_MEMLOG_ERR_TRUNC) {
+        if (result == ZOD_MEMTRACK_ERR_TRUNC) {
             fputs("# truncated: log ends inside a message\n", state->out);
             return ZLOG_TEXT_OK;
         }
-        if (result != ZOD_MEMLOG_OK) {
+        if (result != ZOD_MEMTRACK_OK) {
             return show_damage(state, state->messages + 1, result);
         }
 
@@ -132,26 +133,26 @@ zlog_text_result zlog_text_dump(zlog_text *state, zod_memlog_reader *reader) {
     }
 }
 
-zlog_text_result zlog_text_message(zlog_text *state, zod_memlog_type type,
-                                   const zod_memlog_msg *message) {
+zlog_text_result zlog_text_message(zlog_text *state, zod_memtrack_msg_type type,
+                                   const zod_memtrack_msg *message) {
     switch (type) {
-        case ZOD_MEMLOG_HELLO:
+        case ZOD_MEMTRACK_MSG_HELLO:
             state->hello = message->hello;
             show_hello(state);
             return ZLOG_TEXT_OK;
-        case ZOD_MEMLOG_FILE_NAME:
-        case ZOD_MEMLOG_TAG:
-        case ZOD_MEMLOG_THREAD:
+        case ZOD_MEMTRACK_MSG_FILE_NAME:
+        case ZOD_MEMTRACK_MSG_TAG:
+        case ZOD_MEMTRACK_MSG_THREAD:
             remember_text(state, type, &message->text);
             show_text(state, type, &message->text);
             return ZLOG_TEXT_OK;
-        case ZOD_MEMLOG_POLICY:
+        case ZOD_MEMTRACK_MSG_POLICY:
             remember_policy(state, &message->policy);
             show_policy(state, &message->policy);
             return ZLOG_TEXT_OK;
-        case ZOD_MEMLOG_EVENT:
+        case ZOD_MEMTRACK_MSG_EVENT:
             return show_batch(state, &message->rbatch);
-        case ZOD_MEMLOG_DROP:
+        case ZOD_MEMTRACK_MSG_DROP:
             show_drop(state, &message->drop);
             return ZLOG_TEXT_OK;
         default:
@@ -160,22 +161,22 @@ zlog_text_result zlog_text_message(zlog_text *state, zod_memlog_type type,
     }
 }
 
-static zlog_text_result show_batch(zlog_text *state, const zod_memlog_rbatch *batch) {
-    zod_memlog_event_iter iter;
-    zod_mem_event         event;
-    zod_memlog_result     result;
+static zlog_text_result show_batch(zlog_text *state, const zod_memtrack_rbatch *batch) {
+    zod_memtrack_event_iter iter;
+    zod_mem_event           event;
+    zod_memtrack_result     result;
 
     fprintf(state->out, "%-*s events=%u %s\n", ZT_TAG_WIDTH, "BATCH", (unsigned int)batch->count,
             batch->packed ? "packed" : "wide");
 
-    if (zod_memlog_events_begin(&iter, batch) != ZOD_MEMLOG_OK) {
-        return show_damage(state, state->messages, ZOD_MEMLOG_ERR_FORMAT);
+    if (zod_memtrack_events_begin(&iter, batch) != ZOD_MEMTRACK_OK) {
+        return show_damage(state, state->messages, ZOD_MEMTRACK_ERR_FORMAT);
     }
-    while ((result = zod_memlog_events_next(&iter, &event)) == ZOD_MEMLOG_OK) {
+    while ((result = zod_memtrack_events_next(&iter, &event)) == ZOD_MEMTRACK_OK) {
         show_event(state, &event);
     }
 
-    return result == ZOD_MEMLOG_END ? ZLOG_TEXT_OK : show_damage(state, state->messages, result);
+    return result == ZOD_MEMTRACK_END ? ZLOG_TEXT_OK : show_damage(state, state->messages, result);
 }
 
 static void show_hello(zlog_text *state) {
@@ -184,14 +185,14 @@ static void show_hello(zlog_text *state) {
     format_utc(utc, sizeof(utc), state->hello.utc_base_ns);
     fprintf(state->out, "%-*s version=0x%04x byte_order=%s event_size=%u utc=%s\n", ZT_TAG_WIDTH,
             "HELLO", (unsigned int)state->hello.version,
-            state->hello.byte_order == ZOD_MEMLOG_LITTLE ? "little" : "unknown",
+            state->hello.byte_order == ZOD_MEMTRACK_LITTLE ? "little" : "unknown",
             (unsigned int)state->hello.event_size, utc);
 }
 
-static void show_text(zlog_text *state, zod_memlog_type type, const zod_memlog_text *text) {
-    const char *name = type == ZOD_MEMLOG_FILE_NAME ? "FILE"
-                       : type == ZOD_MEMLOG_TAG     ? "TAG"
-                                                    : "THREAD";
+static void show_text(zlog_text *state, zod_memtrack_msg_type type, const zod_memtrack_text *text) {
+    const char *name = type == ZOD_MEMTRACK_MSG_FILE_NAME ? "FILE"
+                       : type == ZOD_MEMTRACK_MSG_TAG     ? "TAG"
+                                                          : "THREAD";
 
     fprintf(state->out, "%-*s id=%u \"%.*s\"\n", ZT_TAG_WIDTH, name, (unsigned int)text->id,
             (int)text->length, text->text);
@@ -203,7 +204,7 @@ static const char *kind_name(unsigned int kind) {
                                            : "user";
 }
 
-static void show_policy(zlog_text *state, const zod_memlog_policy_text *policy) {
+static void show_policy(zlog_text *state, const zod_memtrack_policy_text *policy) {
     fprintf(state->out, "%-*s id=%u kind=%s \"%.*s\"\n", ZT_TAG_WIDTH, "POLICY",
             (unsigned int)policy->id, kind_name(policy->kind), (int)policy->length, policy->text);
 }
@@ -224,44 +225,45 @@ static void show_event(zlog_text *state, const zod_mem_event *event) {
             tag.text, policy.text);
 }
 
-static void show_drop(zlog_text *state, const zod_memlog_drop *drop) {
+static void show_drop(zlog_text *state, const zod_memtrack_drop *drop) {
     char  when[ZT_LINE_CAP];
     label thread = thread_label(state, drop->thread);
 
     format_time(when, sizeof(when), (long long)(drop->time_ns - state->hello.ticks_base));
     fprintf(state->out, "%-*s thread=%s count=%llu time=%s\n", ZT_TAG_WIDTH, "DROP",
-            drop->thread == ZOD_MEMLOG_DROP_ALL_THREADS ? "all" : thread.text,
+            drop->thread == ZOD_MEMTRACK_DROP_ALL_THREADS ? "all" : thread.text,
             (unsigned long long)drop->count, when);
 }
 
 static zlog_text_result show_damage(zlog_text *state, unsigned long long message_number,
-                                    zod_memlog_result result) {
-    const char *why  = result == ZOD_MEMLOG_ERR_IO ? "read error" : "bad format";
+                                    zod_memtrack_result result) {
+    const char *why  = result == ZOD_MEMTRACK_ERR_IO ? "read error" : "bad format";
 
     state->damage_at = message_number;
     fprintf(state->out, "%-*s damaged log at message %llu: %s\n", ZT_TAG_WIDTH, "ERROR",
             message_number, why);
 
-    return result == ZOD_MEMLOG_ERR_IO ? ZLOG_TEXT_IO : ZLOG_TEXT_DAMAGED;
+    return result == ZOD_MEMTRACK_ERR_IO ? ZLOG_TEXT_IO : ZLOG_TEXT_DAMAGED;
 }
 
-static void copy_name(char *slot, const zod_memlog_text *text) {
+static void copy_name(char *slot, const zod_memtrack_text *text) {
     size_t length = text->length < ZLOG_TEXT_MAX_NAME - 1 ? text->length : ZLOG_TEXT_MAX_NAME - 1;
 
     memcpy(slot, text->text, length);
     slot[length] = '\0';
 }
 
-static void remember_text(zlog_text *state, zod_memlog_type type, const zod_memlog_text *text) {
-    if (type == ZOD_MEMLOG_FILE_NAME && text->id < ZLOG_TEXT_MAX_FILES) {
+static void remember_text(zlog_text *state, zod_memtrack_msg_type type,
+                          const zod_memtrack_text *text) {
+    if (type == ZOD_MEMTRACK_MSG_FILE_NAME && text->id < ZLOG_TEXT_MAX_FILES) {
         copy_name(state->files[text->id].text, text);
         state->files[text->id].known = 1;
     }
-    if (type == ZOD_MEMLOG_TAG && text->id < ZLOG_TEXT_MAX_TAGS) {
+    if (type == ZOD_MEMTRACK_MSG_TAG && text->id < ZLOG_TEXT_MAX_TAGS) {
         copy_name(state->tags[text->id].text, text);
         state->tags[text->id].known = 1;
     }
-    if (type != ZOD_MEMLOG_THREAD) {
+    if (type != ZOD_MEMTRACK_MSG_THREAD) {
         return;
     }
 
@@ -277,8 +279,8 @@ static void remember_text(zlog_text *state, zod_memlog_type type, const zod_meml
     }
 }
 
-static void remember_policy(zlog_text *state, const zod_memlog_policy_text *policy) {
-    zod_memlog_text name = { policy->id, policy->text, policy->length };
+static void remember_policy(zlog_text *state, const zod_memtrack_policy_text *policy) {
+    zod_memtrack_text name = { policy->id, policy->text, policy->length };
 
     if (policy->id >= ZLOG_TEXT_MAX_POLICIES) {
         return;

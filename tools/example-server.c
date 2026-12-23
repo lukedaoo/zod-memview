@@ -44,8 +44,8 @@ static void reset_client(unsigned int client) {
     zlog_text_init(&g_state.texts[client], g_state.out);
 }
 
-static void on_message(void *ctx, unsigned int client, zod_memlog_type type,
-                       const zod_memlog_msg *msg) {
+static void on_message(void *ctx, unsigned int client, zod_memtrack_msg_type type,
+                       const zod_memtrack_msg *msg) {
     (void)ctx;
     if (client >= TCP_SERVER_MAX_CLIENTS) {
         return;

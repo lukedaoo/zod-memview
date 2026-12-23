@@ -48,16 +48,16 @@ typedef struct seen {
 static seen               g_seen;
 static zod_atomic_u64     g_start_ns;
 
-static void on_message(void *ctx, unsigned int client, zod_memlog_type type,
-                       const zod_memlog_msg *msg) {
+static void on_message(void *ctx, unsigned int client, zod_memtrack_msg_type type,
+                       const zod_memtrack_msg *msg) {
     seen        *counts = (seen *)ctx;
     unsigned int count;
 
     (void)client;
-    if (type == ZOD_MEMLOG_DROP) {
+    if (type == ZOD_MEMTRACK_MSG_DROP) {
         zod_atomic_u32_fetch_add_relaxed(&counts->dropped, (unsigned int)msg->drop.count);
     }
-    if (type != ZOD_MEMLOG_EVENT) {
+    if (type != ZOD_MEMTRACK_MSG_EVENT) {
         return;
     }
     count = msg->rbatch.count;
@@ -167,11 +167,11 @@ static void test_batches_follow_the_interval_not_the_work(void) {
     CHECK(get(&g_seen.event_batches) <= MAX_SHORT_RUNS);
 }
 
-static void test_no_batch_is_bigger_than_max_events(void) {
+static void test_no_batch_is_bigger_than_a_live_batch(void) {
     run_against_server(INTERVAL_MS);
 
     CHECK(get(&g_seen.biggest_batch) > 0);
-    CHECK(get(&g_seen.biggest_batch) <= SMALL_RING);
+    CHECK(get(&g_seen.biggest_batch) <= ZOD_MEMTRACK_STREAM_EVENTS);
 }
 
 static void test_events_stay_within_the_cap(void) {
@@ -207,7 +207,7 @@ int main(void) {
     test_the_server_receives_events();
     test_nothing_is_sent_before_the_first_interval();
     test_batches_follow_the_interval_not_the_work();
-    test_no_batch_is_bigger_than_max_events();
+    test_no_batch_is_bigger_than_a_live_batch();
     test_events_stay_within_the_cap();
     test_a_full_ring_reports_a_drop();
     test_no_server_is_a_failure();

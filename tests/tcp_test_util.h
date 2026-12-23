@@ -38,7 +38,7 @@ typedef struct tally {
     zod_atomic_u32  per_client[TCP_SERVER_MAX_CLIENTS];
     zod_atomic_u32  claimed;        // slot in types[], taken before the type is written
     zod_atomic_u32  message_count;  // published after the type is written
-    zod_memlog_type types[MESSAGE_CAP];
+    zod_memtrack_msg_type types[MESSAGE_CAP];
 } tally;
 
 static tally      g_tally;
@@ -52,8 +52,8 @@ static inline void publish_one(zod_atomic_u32 *counter) {
     }
 }
 
-static inline void tally_on_message(void *ctx, unsigned int client, zod_memlog_type type,
-                             const zod_memlog_msg *msg) {
+static inline void tally_on_message(void *ctx, unsigned int client, zod_memtrack_msg_type type,
+                                    const zod_memtrack_msg *msg) {
     tally       *seen = (tally *)ctx;
     unsigned int at   = zod_atomic_u32_fetch_add_relaxed(&seen->claimed, 1);
 
@@ -157,7 +157,7 @@ static inline int client_send(zod_net_socket *client, const void *bytes, size_t 
     return 1;
 }
 
-static inline void write_events(zod_memlog_writer *writer) {
+static inline void write_events(zod_memtrack_writer *writer) {
     zod_mem_event event = { 0 };
     unsigned int  index;
 
@@ -168,21 +168,22 @@ static inline void write_events(zod_memlog_writer *writer) {
     for (index = 0; index < LOG_EVENTS; index++) {
         event.time_ns = 1000u + index;
         event.ptr     = 0x1000u + index;
-        zod_memlog_write_events(writer, &event, 1);
+        zod_memtrack_write_events(writer, &event, 1);
     }
-    zod_memlog_flush(writer);
+    zod_memtrack_flush(writer);
 }
 
 // HELLO, FILE_NAME, one EVENT batch: LOG_MESSAGES messages.
 static inline size_t build_log(unsigned char *out, size_t cap) {
-    static unsigned char     scratch[ZOD_MEMLOG_STREAM_SCRATCH];
+    static unsigned char       scratch[ZOD_MEMTRACK_STREAM_SCRATCH];
     zod_bytes_writer         bytes  = zod_bytes_writer_of(out, cap);
-    zod_memlog_writer_policy policy = zod_memlog_writer_stream(zod_memlog_sink_to_ram(&bytes));
-    zod_memlog_writer        writer;
+    zod_memtrack_writer_policy policy =
+        zod_memtrack_writer_stream(zod_memtrack_sink_to_ram(&bytes));
+    zod_memtrack_writer writer;
 
-    zod_memlog_writer_init(&writer, &policy, scratch, sizeof(scratch));
-    zod_memlog_write_hello(&writer, 1000u, 0u);
-    zod_memlog_write_file_name(&writer, FILE_ID, "a.c");
+    zod_memtrack_writer_init(&writer, &policy, scratch, sizeof(scratch));
+    zod_memtrack_write_hello(&writer, 1000u, 0u);
+    zod_memtrack_write_file_name(&writer, FILE_ID, "a.c");
     write_events(&writer);
 
     return bytes.len;

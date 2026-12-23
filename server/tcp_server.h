@@ -1,4 +1,4 @@
-// TCP server for memlog streams: one thread per client, each message goes to a callback.
+// TCP server for memtrack streams: one thread per client, each message goes to a callback.
 //
 //   tcp_server_config config = tcp_server_config_default();
 //   config.port       = 7792;
@@ -47,13 +47,13 @@ typedef enum tcp_client_event {
     TCP_CLIENT_CONNECTED,
     TCP_CLIENT_CLOSED,   // the client closed after a whole message, or the server stopped
     TCP_CLIENT_CUT,      // the stream ended inside a message, or a read failed
-    TCP_CLIENT_DAMAGED,  // bytes that are not a memlog stream
+    TCP_CLIENT_DAMAGED,  // bytes that are not a memtrack stream
     TCP_CLIENT_REFUSED,  // no free slot
     TCP_CLIENT_EVENT_COUNT,
 } tcp_client_event;
 
-typedef void (*tcp_message_fn)(void *ctx, unsigned int client, zod_memlog_type type,
-                               const zod_memlog_msg *msg);
+typedef void (*tcp_message_fn)(void *ctx, unsigned int client, zod_memtrack_msg_type type,
+                               const zod_memtrack_msg *msg);
 typedef void (*tcp_client_fn)(void *ctx, unsigned int client, tcp_client_event event);
 
 typedef struct tcp_server_config {
@@ -73,15 +73,15 @@ typedef enum tcp_slot_state {
 struct tcp_server;
 
 typedef struct tcp_client_slot {
-    struct tcp_server *server;
-    unsigned int       index;
-    zod_atomic_u32     state;  // tcp_slot_state
-    char               thread_name[TCP_SERVER_NAME_CAP];
-    zod_thread         thread;
-    zod_net_socket     socket;
-    zod_memlog_socket  transport;
-    zod_memlog_reader  reader;
-    unsigned char      buffer[ZOD_MEMLOG_READER_BUF_SIZE];
+    struct tcp_server  *server;
+    unsigned int        index;
+    zod_atomic_u32      state;  // tcp_slot_state
+    char                thread_name[TCP_SERVER_NAME_CAP];
+    zod_thread          thread;
+    zod_net_socket      socket;
+    zod_memtrack_socket transport;
+    zod_memtrack_reader reader;
+    unsigned char       buffer[ZOD_MEMTRACK_READER_BUF_SIZE];
 } tcp_client_slot;
 
 typedef struct tcp_server {

@@ -36,8 +36,8 @@ typedef struct seen {
 
 static seen g_seen;
 
-static void count_message(void *ctx, unsigned int client, zod_memlog_type type,
-                          const zod_memlog_msg *msg) {
+static void count_message(void *ctx, unsigned int client, zod_memtrack_msg_type type,
+                          const zod_memtrack_msg *msg) {
     (void)client;
     (void)type;
     (void)msg;
@@ -137,23 +137,24 @@ static void test_start_without_hooks_is_a_server_error(void) {
 }
 
 static size_t build_log(unsigned char *out, size_t cap) {
-    static unsigned char     scratch[ZOD_MEMLOG_STREAM_SCRATCH];
+    static unsigned char       scratch[ZOD_MEMTRACK_STREAM_SCRATCH];
     zod_bytes_writer         bytes  = zod_bytes_writer_of(out, cap);
-    zod_memlog_writer_policy policy = zod_memlog_writer_stream(zod_memlog_sink_to_ram(&bytes));
-    zod_memlog_writer        writer;
+    zod_memtrack_writer_policy policy =
+        zod_memtrack_writer_stream(zod_memtrack_sink_to_ram(&bytes));
+    zod_memtrack_writer      writer;
     zod_mem_event            event = { 0 };
 
-    zod_memlog_writer_init(&writer, &policy, scratch, sizeof(scratch));
-    zod_memlog_write_hello(&writer, 1000u, 0u);
-    zod_memlog_write_file_name(&writer, FILE_ID, "a.c");
+    zod_memtrack_writer_init(&writer, &policy, scratch, sizeof(scratch));
+    zod_memtrack_write_hello(&writer, 1000u, 0u);
+    zod_memtrack_write_file_name(&writer, FILE_ID, "a.c");
     event.time_ns = 1005u;
     event.op      = ZOD_MEM_EVENT_ALLOC;
     event.ptr     = 0x1000u;
     event.size    = 32u;
     event.file    = FILE_ID;
     event.line    = 7u;
-    zod_memlog_write_events(&writer, &event, 1);
-    zod_memlog_flush(&writer);
+    zod_memtrack_write_events(&writer, &event, 1);
+    zod_memtrack_flush(&writer);
 
     return bytes.len;
 }

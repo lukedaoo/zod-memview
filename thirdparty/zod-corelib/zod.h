@@ -1,3 +1,13 @@
+#ifndef ZOD_MEMTRACK_CAPTURE_TARGET_H
+#define ZOD_MEMTRACK_CAPTURE_TARGET_H
+
+#include <stddef.h>
+
+#ifndef ZOD_MEMTRACK_FORMAT_PROTOCOL_H
+#define ZOD_MEMTRACK_FORMAT_PROTOCOL_H
+
+#include <stddef.h>
+
 #ifndef ZOD_SYS_MEM_EVENT_H
 #define ZOD_SYS_MEM_EVENT_H
 
@@ -242,121 +252,118 @@ ZOD_STATIC_INLINE int zod_mem_event_valid(const zod_mem_event *e) {
 }
 
 #endif
-#ifndef ZOD_MEMLOG_H
-#define ZOD_MEMLOG_H
 
-#ifndef ZOD_MEMLOG_PROTOCOL_H
-#define ZOD_MEMLOG_PROTOCOL_H
-
-#include <stddef.h>
-
-#define ZOD_MEMLOG_MAGIC            "ZLOG"
-#define ZOD_MEMLOG_DROP_ALL_THREADS 0xFFFFFFFFu
+#define ZOD_MEMTRACK_MAGIC            "ZLOG"
+#define ZOD_MEMTRACK_DROP_ALL_THREADS 0xFFFFFFFFu
 
 enum {
 
-    ZOD_MEMLOG_VERSION           = 0x0100,
-    ZOD_MEMLOG_HEADER_SIZE       = 6,
-    ZOD_MEMLOG_HELLO_SIZE        = 24,
-    ZOD_MEMLOG_EVENT_SIZE        = 64,
-    ZOD_MEMLOG_MAX_PAYLOAD       = 64 * 1024,
-    ZOD_MEMLOG_MAX_TEXT          = 255,
-    ZOD_MEMLOG_LITTLE            = 1,
+    ZOD_MEMTRACK_VERSION           = 0x0100,
+    ZOD_MEMTRACK_HEADER_SIZE       = 6,
+    ZOD_MEMTRACK_HELLO_SIZE        = 24,
+    ZOD_MEMTRACK_EVENT_SIZE        = 64,
+    ZOD_MEMTRACK_MAX_PAYLOAD       = 64 * 1024,
+    ZOD_MEMTRACK_MAX_TEXT          = 255,
+    ZOD_MEMTRACK_LITTLE            = 1,
 
-    ZOD_MEMLOG_FILE_NAME_ID_SIZE = 4,
-    ZOD_MEMLOG_TAG_ID_SIZE       = 1,
-    ZOD_MEMLOG_THREAD_ID_SIZE    = 4,
-    ZOD_MEMLOG_TAG_ID_MAX        = 0xFF,
-    ZOD_MEMLOG_POLICY_HEAD_SIZE  = 5,
-    ZOD_MEMLOG_DROP_SIZE         = 20,
-    ZOD_MEMLOG_COUNT_SIZE        = 4,
-    ZOD_MEMLOG_PAD_SIZE          = 3,
-    ZOD_MEMLOG_MAGIC_SIZE        = 4,
-    ZOD_MEMLOG_EVENT_OFFSET      = ZOD_MEMLOG_HEADER_SIZE + ZOD_MEMLOG_COUNT_SIZE,
-    ZOD_MEMLOG_MAX_BATCH = (ZOD_MEMLOG_MAX_PAYLOAD - ZOD_MEMLOG_COUNT_SIZE) / ZOD_MEMLOG_EVENT_SIZE,
+    ZOD_MEMTRACK_FILE_NAME_ID_SIZE = 4,
+    ZOD_MEMTRACK_TAG_ID_SIZE       = 1,
+    ZOD_MEMTRACK_THREAD_ID_SIZE    = 4,
+    ZOD_MEMTRACK_TAG_ID_MAX        = 0xFF,
+    ZOD_MEMTRACK_POLICY_HEAD_SIZE  = 5,
+    ZOD_MEMTRACK_DROP_SIZE         = 20,
+    ZOD_MEMTRACK_COUNT_SIZE        = 4,
+    ZOD_MEMTRACK_PAD_SIZE          = 3,
+    ZOD_MEMTRACK_MAGIC_SIZE        = 4,
+    ZOD_MEMTRACK_EVENT_OFFSET      = ZOD_MEMTRACK_HEADER_SIZE + ZOD_MEMTRACK_COUNT_SIZE,
+    ZOD_MEMTRACK_MAX_BATCH         = (ZOD_MEMTRACK_MAX_PAYLOAD - ZOD_MEMTRACK_COUNT_SIZE) /
+        ZOD_MEMTRACK_EVENT_SIZE,
 
-    ZOD_MEMLOG_PACKED_BASE_SIZE = 8,
-    ZOD_MEMLOG_PACKED_HEAD_SIZE = ZOD_MEMLOG_COUNT_SIZE + ZOD_MEMLOG_PACKED_BASE_SIZE,
-    ZOD_MEMLOG_PACKED_EVENT_MIN = 8,
-    ZOD_MEMLOG_PACKED_EVENT_MAX = 74,
-    ZOD_MEMLOG_PACKED_MAX_OP    = 15,
+    ZOD_MEMTRACK_PACKED_BASE_SIZE = 8,
+    ZOD_MEMTRACK_PACKED_HEAD_SIZE = ZOD_MEMTRACK_COUNT_SIZE + ZOD_MEMTRACK_PACKED_BASE_SIZE,
+    ZOD_MEMTRACK_PACKED_EVENT_MIN = 8,
+    ZOD_MEMTRACK_PACKED_EVENT_MAX = 74,
+    ZOD_MEMTRACK_PACKED_MAX_OP    = 15,
 };
 
-typedef char zod_memlog_event_size_matches[ZOD_MEMLOG_EVENT_SIZE == ZOD_MEM_EVENT_SIZE ? 1 : -1];
+typedef char
+    zod_memtrack_event_size_matches[ZOD_MEMTRACK_EVENT_SIZE == ZOD_MEM_EVENT_SIZE ? 1 : -1];
 
-typedef enum zod_memlog_result {
-    ZOD_MEMLOG_OK = 0,
-    ZOD_MEMLOG_AGAIN,
-    ZOD_MEMLOG_END,
-    ZOD_MEMLOG_ERR_TRUNC,
-    ZOD_MEMLOG_ERR_FORMAT,
-    ZOD_MEMLOG_ERR_IO,
-    ZOD_MEMLOG_ERR_ARG,
-    ZOD_MEMLOG_ERR_SINK,
-    ZOD_MEMLOG_ERR_SPACE,
-} zod_memlog_result;
+typedef enum zod_memtrack_result {
+    ZOD_MEMTRACK_OK = 0,
+    ZOD_MEMTRACK_AGAIN,
+    ZOD_MEMTRACK_END,
+    ZOD_MEMTRACK_ERR_STATE,
+    ZOD_MEMTRACK_ERR_MODE,
+    ZOD_MEMTRACK_ERR_SYS,
+    ZOD_MEMTRACK_ERR_TRUNC,
+    ZOD_MEMTRACK_ERR_FORMAT,
+    ZOD_MEMTRACK_ERR_IO,
+    ZOD_MEMTRACK_ERR_ARG,
+    ZOD_MEMTRACK_ERR_SINK,
+    ZOD_MEMTRACK_ERR_SPACE,
+} zod_memtrack_result;
 
-typedef enum zod_memlog_type {
-    ZOD_MEMLOG_INVALID = 0,
-    ZOD_MEMLOG_HELLO,
-    ZOD_MEMLOG_FILE_NAME,
-    ZOD_MEMLOG_TAG,
-    ZOD_MEMLOG_THREAD,
-    ZOD_MEMLOG_EVENT,
-    ZOD_MEMLOG_DROP,
-    ZOD_MEMLOG_SNAPSHOT,
-    ZOD_MEMLOG_EVENT_PACKED =
+typedef enum zod_memtrack_msg_type {
+    ZOD_MEMTRACK_MSG_INVALID = 0,
+    ZOD_MEMTRACK_MSG_HELLO,
+    ZOD_MEMTRACK_MSG_FILE_NAME,
+    ZOD_MEMTRACK_MSG_TAG,
+    ZOD_MEMTRACK_MSG_THREAD,
+    ZOD_MEMTRACK_MSG_EVENT,
+    ZOD_MEMTRACK_MSG_DROP,
+    ZOD_MEMTRACK_MSG_SNAPSHOT,
+    ZOD_MEMTRACK_MSG_EVENT_PACKED =
         8,
-    ZOD_MEMLOG_POLICY = 9,
-} zod_memlog_type;
+    ZOD_MEMTRACK_MSG_POLICY = 9,
+} zod_memtrack_msg_type;
 
-typedef struct zod_memlog_header {
+typedef struct zod_memtrack_header {
     _1byte type;
     _1byte flags;
     _4byte length;
-} zod_memlog_header;
+} zod_memtrack_header;
 
-typedef struct zod_memlog_hello {
+typedef struct zod_memtrack_hello {
     _2byte version;
     _1byte byte_order;
     _1byte event_size;
     _8byte ticks_base;
     _8byte utc_base_ns;
-} zod_memlog_hello;
+} zod_memtrack_hello;
 
-typedef struct zod_memlog_text {
+typedef struct zod_memtrack_text {
     _4byte      id;
     const char *text;
     size_t      length;
-} zod_memlog_text;
+} zod_memtrack_text;
 
-typedef struct zod_memlog_policy_text {
+typedef struct zod_memtrack_policy_text {
     _4byte      id;
     _1byte      kind;
     const char *text;
     size_t      length;
-} zod_memlog_policy_text;
+} zod_memtrack_policy_text;
 
-typedef struct zod_memlog_drop {
+typedef struct zod_memtrack_drop {
     _4byte thread;
     _8byte count;
     _8byte time_ns;
-} zod_memlog_drop;
+} zod_memtrack_drop;
 
-typedef struct zod_memlog_wbatch {
+typedef struct zod_memtrack_wbatch {
     const zod_mem_event *events;
     _4byte               count;
-} zod_memlog_wbatch;
+} zod_memtrack_wbatch;
 
-typedef struct zod_memlog_rbatch {
+typedef struct zod_memtrack_rbatch {
     const void *body;
     size_t      body_len;
     _4byte      count;
     _1byte      packed;
+} zod_memtrack_rbatch;
 
-} zod_memlog_rbatch;
-
-typedef struct zod_memlog_event_iter {
+typedef struct zod_memtrack_event_iter {
     const unsigned char *body;
     size_t               body_len;
     size_t               pos;
@@ -365,34 +372,47 @@ typedef struct zod_memlog_event_iter {
     _8byte               time_ns;
     _8byte               policy;
     _4byte               thread;
-} zod_memlog_event_iter;
+} zod_memtrack_event_iter;
 
-typedef struct zod_memlog_packed_state {
+typedef struct zod_memtrack_packed_state {
     _8byte time_ns;
     _8byte policy;
     _4byte thread;
-} zod_memlog_packed_state;
+} zod_memtrack_packed_state;
 
-typedef union zod_memlog_msg {
-    zod_memlog_hello       hello;
-    zod_memlog_text        text;
-    zod_memlog_wbatch      wbatch;
-    zod_memlog_rbatch      rbatch;
-    zod_memlog_drop        drop;
-    zod_memlog_policy_text policy;
-} zod_memlog_msg;
+typedef union zod_memtrack_msg {
+    zod_memtrack_hello       hello;
+    zod_memtrack_text        text;
+    zod_memtrack_wbatch      wbatch;
+    zod_memtrack_rbatch      rbatch;
+    zod_memtrack_drop        drop;
+    zod_memtrack_policy_text policy;
+} zod_memtrack_msg;
 
 #endif
-#ifndef ZOD_MEMLOG_READER_H
-#define ZOD_MEMLOG_READER_H
+#ifndef ZOD_MEMTRACK_WRITER_H
+#define ZOD_MEMTRACK_WRITER_H
 
 #include <stddef.h>
 
-#ifndef ZOD_MEMLOG_CODEC_H
-#define ZOD_MEMLOG_CODEC_H
+#ifndef ZOD_MEMTRACK_TRANSPORT_H
+#define ZOD_MEMTRACK_TRANSPORT_H
 
 #include <stddef.h>
 
+typedef struct zod_memtrack_transport_sink {
+    zod_memtrack_result (*write)(void *ctx, const void *bytes, size_t len);
+    zod_memtrack_result (*flush)(void *ctx);
+    void (*wait)(void *ctx);
+    void *ctx;
+} zod_memtrack_transport_sink;
+
+typedef struct zod_memtrack_transport_source {
+    zod_memtrack_result (*read)(void *ctx, void *buf, size_t want, size_t *got);
+    void *ctx;
+} zod_memtrack_transport_source;
+
+#endif
 #ifndef ZOD_SYS_VISIBILITY_H
 #define ZOD_SYS_VISIBILITY_H
 
@@ -429,216 +449,257 @@ typedef union zod_memlog_msg {
 
 #endif
 
-ZOD_EXTERN_C_BEGIN
+#define ZOD_MEMTRACK_NEVER ((u64)~0ull)
 
-ZOD_API zod_memlog_result zod_memlog_encode_message(zod_memlog_type type, const zod_memlog_msg *msg,
-                                                    void *out, size_t cap, size_t *out_len);
+#define ZOD_MEMTRACK_SCRATCH_SIZE(_max_events_) \
+    (ZOD_MEMTRACK_HEADER_SIZE + 4u + (size_t)(_max_events_) * ZOD_MEMTRACK_EVENT_SIZE)
 
-ZOD_API zod_memlog_result zod_memlog_decode_message(zod_memlog_type type, const void *body,
-                                                    size_t len, zod_memlog_msg *msg);
+#define ZOD_MEMTRACK_PACKED_SCRATCH_SIZE(_max_events_)          \
+    (ZOD_MEMTRACK_HEADER_SIZE + ZOD_MEMTRACK_PACKED_HEAD_SIZE + \
+     (size_t)(_max_events_) * ZOD_MEMTRACK_PACKED_EVENT_MAX)
 
-ZOD_API size_t zod_memlog_encode_header(const zod_memlog_header *header, void *out, size_t cap);
-
-ZOD_API zod_memlog_result zod_memlog_decode_header(const void *bytes, size_t len,
-                                                   zod_memlog_header *header);
-
-ZOD_EXTERN_C_END
-
-#endif
-#ifndef ZOD_MEMLOG_TRANSPORT_H
-#define ZOD_MEMLOG_TRANSPORT_H
-
-#include <stddef.h>
-
-typedef struct zod_memlog_transport_sink {
-    zod_memlog_result (*write)(void *ctx, const void *bytes, size_t len);
-    zod_memlog_result (*flush)(void *ctx);
-    void (*wait)(void *ctx);
-    void *ctx;
-} zod_memlog_transport_sink;
-
-typedef struct zod_memlog_transport_source {
-    zod_memlog_result (*read)(void *ctx, void *buf, size_t want, size_t *got);
-    void *ctx;
-} zod_memlog_transport_source;
-
-#endif
-
-#define ZOD_MEMLOG_READER_BUF_SIZE (ZOD_MEMLOG_HEADER_SIZE + ZOD_MEMLOG_MAX_PAYLOAD)
-#define ZOD_MEMLOG_READER_BUF_MIN  (ZOD_MEMLOG_HEADER_SIZE + ZOD_MEMLOG_HELLO_SIZE)
-
-typedef struct zod_memlog_reader {
-    zod_memlog_transport_source source;
-    unsigned char              *storage;
-    size_t                      storage_cap;
-    size_t                      start;
-    size_t                      held_bytes;
-    size_t                      last_len;
-    bool                        hello_seen;
-    zod_memlog_result           error;
-} zod_memlog_reader;
-
-ZOD_EXTERN_C_BEGIN
-
-ZOD_API zod_memlog_result zod_memlog_reader_init(zod_memlog_reader                 *reader,
-                                                 const zod_memlog_transport_source *source,
-                                                 void *storage, size_t storage_cap);
-
-ZOD_API zod_memlog_result zod_memlog_next(zod_memlog_reader *reader, zod_memlog_type *type,
-                                          zod_memlog_msg *msg);
-
-ZOD_API zod_memlog_result zod_memlog_event_at(const zod_memlog_rbatch *batch, _4byte index,
-                                              zod_mem_event *out);
-
-ZOD_API zod_memlog_result zod_memlog_events_begin(zod_memlog_event_iter   *iter,
-                                                  const zod_memlog_rbatch *batch);
-
-ZOD_API zod_memlog_result zod_memlog_events_next(zod_memlog_event_iter *iter, zod_mem_event *out);
-
-ZOD_EXTERN_C_END
-
-#endif
-#ifndef ZOD_MEMLOG_WRITER_H
-#define ZOD_MEMLOG_WRITER_H
-
-#include <stddef.h>
-
-#define ZOD_MEMLOG_NEVER ((u64)~0ull)
-
-#define ZOD_MEMLOG_SCRATCH_SIZE(_max_events_) \
-    (ZOD_MEMLOG_HEADER_SIZE + 4u + (size_t)(_max_events_) * ZOD_MEMLOG_EVENT_SIZE)
-
-#define ZOD_MEMLOG_PACKED_SCRATCH_SIZE(_max_events_)        \
-    (ZOD_MEMLOG_HEADER_SIZE + ZOD_MEMLOG_PACKED_HEAD_SIZE + \
-     (size_t)(_max_events_) * ZOD_MEMLOG_PACKED_EVENT_MAX)
-
-typedef struct zod_memlog_flush_rule {
+typedef struct zod_memtrack_flush_rule {
     u32 max_events;
     u32 max_bytes;
     u64 max_latency_ns;
+} zod_memtrack_flush_rule;
 
-} zod_memlog_flush_rule;
+typedef enum zod_memtrack_overflow {
+    ZOD_MEMTRACK_OVERFLOW_DROP,
+    ZOD_MEMTRACK_OVERFLOW_BLOCK,
 
-typedef enum zod_memlog_overflow {
-    ZOD_MEMLOG_OVERFLOW_DROP,
-    ZOD_MEMLOG_OVERFLOW_BLOCK,
+    ZOD_MEMTRACK_OVERFLOW_FAIL,
+} zod_memtrack_overflow;
 
-    ZOD_MEMLOG_OVERFLOW_FAIL,
-} zod_memlog_overflow;
+typedef enum zod_memtrack_event_format {
+    ZOD_MEMTRACK_FORMAT_WIDE,
+    ZOD_MEMTRACK_FORMAT_PACKED,
 
-typedef enum zod_memlog_event_format {
-    ZOD_MEMLOG_FORMAT_WIDE,
-    ZOD_MEMLOG_FORMAT_PACKED,
+} zod_memtrack_event_format;
 
-} zod_memlog_event_format;
-
-typedef struct zod_memlog_writer_policy {
-    zod_memlog_flush_rule   flush;
-    zod_memlog_overflow     overflow;
-    zod_memlog_event_format event_format;
+typedef struct zod_memtrack_writer_policy {
+    zod_memtrack_flush_rule   flush;
+    zod_memtrack_overflow     overflow;
+    zod_memtrack_event_format event_format;
     u64 max_block_ns;
-    zod_memlog_transport_sink sink;
-} zod_memlog_writer_policy;
+    zod_memtrack_transport_sink sink;
+} zod_memtrack_writer_policy;
 
-typedef struct zod_memlog_writer {
-    const zod_memlog_writer_policy *policy;
-    unsigned char                  *scratch;
-    size_t                          scratch_cap;
-    u32                             pending_events;
-    size_t                          pending_bytes;
-    zod_memlog_packed_state         packed_state;
-    u64                             oldest_pending_ns;
-    u64                             lost_events;
-    u64                             lost_first_ns;
-    zod_memlog_result               error;
-} zod_memlog_writer;
+typedef struct zod_memtrack_writer {
+    const zod_memtrack_writer_policy *policy;
+    unsigned char                    *scratch;
+    size_t                            scratch_cap;
+    u32                               pending_events;
+    size_t                            pending_bytes;
+    zod_memtrack_packed_state         packed_state;
+    u64                               oldest_pending_ns;
+    u64                               lost_events;
+    u64                               lost_first_ns;
+    zod_memtrack_result               error;
+} zod_memtrack_writer;
 
 ZOD_EXTERN_C_BEGIN
 
-ZOD_API zod_memlog_result zod_memlog_writer_init(zod_memlog_writer              *writer,
-                                                 const zod_memlog_writer_policy *policy,
-                                                 void *scratch, size_t scratch_cap);
+ZOD_API zod_memtrack_result zod_memtrack_writer_init(zod_memtrack_writer              *writer,
+                                                     const zod_memtrack_writer_policy *policy,
+                                                     void *scratch, size_t scratch_cap);
 
-ZOD_API zod_memlog_result zod_memlog_write_hello(zod_memlog_writer *writer, u64 ticks_base,
-                                                 u64 utc_base_ns);
-ZOD_API zod_memlog_result zod_memlog_write_file_name(zod_memlog_writer *writer, u32 id,
-                                                     const char *text);
-ZOD_API zod_memlog_result zod_memlog_write_tag(zod_memlog_writer *writer, u8 id, const char *text);
-ZOD_API zod_memlog_result zod_memlog_write_thread(zod_memlog_writer *writer, u32 index,
-                                                  const char *text);
-ZOD_API zod_memlog_result zod_memlog_write_policy(zod_memlog_writer *writer, u32 id, u8 kind,
-                                                  const char *text);
-ZOD_API zod_memlog_result zod_memlog_write_drop(zod_memlog_writer *writer, u32 thread, u64 count,
-                                                u64 time_ns);
+ZOD_API zod_memtrack_result zod_memtrack_write_hello(zod_memtrack_writer *writer, u64 ticks_base,
+                                                     u64 utc_base_ns);
+ZOD_API zod_memtrack_result zod_memtrack_write_file_name(zod_memtrack_writer *writer, u32 id,
+                                                         const char *text);
+ZOD_API zod_memtrack_result zod_memtrack_write_tag(zod_memtrack_writer *writer, u8 id,
+                                                   const char *text);
+ZOD_API zod_memtrack_result zod_memtrack_write_thread(zod_memtrack_writer *writer, u32 index,
+                                                      const char *text);
+ZOD_API zod_memtrack_result zod_memtrack_write_policy(zod_memtrack_writer *writer, u32 id, u8 kind,
+                                                      const char *text);
+ZOD_API zod_memtrack_result zod_memtrack_write_drop(zod_memtrack_writer *writer, u32 thread,
+                                                    u64 count, u64 time_ns);
 
-ZOD_API zod_memlog_result zod_memlog_write_events(zod_memlog_writer   *writer,
-                                                  const zod_mem_event *events, u32 count);
+ZOD_API zod_memtrack_result zod_memtrack_write_events(zod_memtrack_writer *writer,
+                                                      const zod_mem_event *events, u32 count);
 
-ZOD_API zod_memlog_result zod_memlog_tick(zod_memlog_writer *writer, u64 now_ns);
+ZOD_API zod_memtrack_result zod_memtrack_tick(zod_memtrack_writer *writer, u64 now_ns);
 
-ZOD_API zod_memlog_result zod_memlog_flush(zod_memlog_writer *writer);
+ZOD_API zod_memtrack_result zod_memtrack_flush(zod_memtrack_writer *writer);
 
-ZOD_API zod_memlog_result zod_memlog_writer_error(const zod_memlog_writer *writer);
+ZOD_API zod_memtrack_result zod_memtrack_writer_error(const zod_memtrack_writer *writer);
 
-ZOD_API u64 zod_memlog_writer_lost(const zod_memlog_writer *writer);
+ZOD_API u64 zod_memtrack_writer_lost(const zod_memtrack_writer *writer);
 
 ZOD_EXTERN_C_END
 
 #endif
-#ifndef ZOD_MEMLOG_WRITER_PRESET_H
-#define ZOD_MEMLOG_WRITER_PRESET_H
 
-#ifndef ZOD_MEMLOG_BATCH_EVENTS
-    #define ZOD_MEMLOG_BATCH_EVENTS 63u
+#ifndef ZOD_MEMTRACK_MAX_FILES
+    #define ZOD_MEMTRACK_MAX_FILES 2048u
 #endif
-#ifndef ZOD_MEMLOG_BATCH_BYTES
-    #define ZOD_MEMLOG_BATCH_BYTES 4096u
-#endif
-#define ZOD_MEMLOG_BATCH_SCRATCH ZOD_MEMLOG_SCRATCH_SIZE(ZOD_MEMLOG_BATCH_EVENTS)
 
-#ifndef ZOD_MEMLOG_STREAM_EVENTS
-    #define ZOD_MEMLOG_STREAM_EVENTS 8u
+#ifndef ZOD_MEMTRACK_MAX_TARGETS
+    #define ZOD_MEMTRACK_MAX_TARGETS 4u
 #endif
-#ifndef ZOD_MEMLOG_STREAM_BYTES
-    #define ZOD_MEMLOG_STREAM_BYTES 512u
-#endif
-#ifndef ZOD_MEMLOG_STREAM_LATENCY_NS
-    #define ZOD_MEMLOG_STREAM_LATENCY_NS (10ull * 1000ull * 1000ull)
-#endif
-#define ZOD_MEMLOG_STREAM_SCRATCH ZOD_MEMLOG_SCRATCH_SIZE(ZOD_MEMLOG_STREAM_EVENTS)
 
-ZOD_STATIC_INLINE zod_memlog_writer_policy zod_memlog_writer_batch(zod_memlog_transport_sink sink) {
-    zod_memlog_writer_policy policy;
+#define ZOD_MEMTRACK_TARGET_BYTES (ZOD_MEMTRACK_MAX_FILES * 24u + 6144u)
+#define ZOD_MEMTRACK_TARGET_WORDS ((ZOD_MEMTRACK_TARGET_BYTES + 7u) / 8u)
 
-    policy.flush.max_events     = ZOD_MEMLOG_BATCH_EVENTS;
-    policy.flush.max_bytes      = ZOD_MEMLOG_BATCH_BYTES;
-    policy.flush.max_latency_ns = ZOD_MEMLOG_NEVER;
-    policy.overflow             = ZOD_MEMLOG_OVERFLOW_BLOCK;
-    policy.event_format         = ZOD_MEMLOG_FORMAT_WIDE;
-    policy.max_block_ns         = ZOD_MEMLOG_NEVER;
+typedef struct zod_memtrack_target_cfg {
+    const zod_memtrack_writer_policy *policy;
+    void                             *scratch;
+    size_t                            scratch_cap;
+
+    void (*on_close)(void *ctx);
+    void *on_close_ctx;
+} zod_memtrack_target_cfg;
+
+typedef enum zod_memtrack_target_state {
+    ZOD_MEMTRACK_TARGET_CLOSED,
+    ZOD_MEMTRACK_TARGET_OPEN,
+    ZOD_MEMTRACK_TARGET_FAILED,
+} zod_memtrack_target_state;
+
+typedef struct zod_memtrack_target {
+    unsigned long long storage[ZOD_MEMTRACK_TARGET_WORDS];
+} zod_memtrack_target;
+
+ZOD_EXTERN_C_BEGIN
+
+ZOD_API zod_memtrack_result zod_memtrack_target_open(zod_memtrack_target           *target,
+                                                     const zod_memtrack_target_cfg *cfg);
+
+ZOD_API zod_memtrack_result zod_memtrack_target_close(zod_memtrack_target *target);
+
+ZOD_API zod_memtrack_target_state zod_memtrack_target_state_of(const zod_memtrack_target *target);
+
+ZOD_API zod_memtrack_result zod_memtrack_target_error(const zod_memtrack_target *target);
+
+ZOD_API unsigned long long zod_memtrack_target_unnamed_files(const zod_memtrack_target *target);
+
+ZOD_EXTERN_C_END
+
+#endif
+#ifndef ZOD_MEMTRACK_STREAM_H
+#define ZOD_MEMTRACK_STREAM_H
+
+#ifndef ZOD_MEMTRACK_READER_H
+#define ZOD_MEMTRACK_READER_H
+
+#include <stddef.h>
+
+#ifndef ZOD_MEMTRACK_CODEC_H
+#define ZOD_MEMTRACK_CODEC_H
+
+#include <stddef.h>
+
+ZOD_EXTERN_C_BEGIN
+
+ZOD_API zod_memtrack_result zod_memtrack_encode_message(zod_memtrack_msg_type   type,
+                                                        const zod_memtrack_msg *msg, void *out,
+                                                        size_t cap, size_t *out_len);
+
+ZOD_API zod_memtrack_result zod_memtrack_decode_message(zod_memtrack_msg_type type,
+                                                        const void *body, size_t len,
+                                                        zod_memtrack_msg *msg);
+
+ZOD_API size_t zod_memtrack_encode_header(const zod_memtrack_header *header, void *out, size_t cap);
+
+ZOD_API zod_memtrack_result zod_memtrack_decode_header(const void *bytes, size_t len,
+                                                       zod_memtrack_header *header);
+
+ZOD_EXTERN_C_END
+
+#endif
+
+#define ZOD_MEMTRACK_READER_BUF_SIZE (ZOD_MEMTRACK_HEADER_SIZE + ZOD_MEMTRACK_MAX_PAYLOAD)
+#define ZOD_MEMTRACK_READER_BUF_MIN  (ZOD_MEMTRACK_HEADER_SIZE + ZOD_MEMTRACK_HELLO_SIZE)
+
+typedef struct zod_memtrack_reader {
+    zod_memtrack_transport_source source;
+    unsigned char                *storage;
+    size_t                        storage_cap;
+    size_t                        start;
+    size_t                        held_bytes;
+    size_t                        last_len;
+    bool                          hello_seen;
+    zod_memtrack_result           error;
+} zod_memtrack_reader;
+
+ZOD_EXTERN_C_BEGIN
+
+ZOD_API zod_memtrack_result zod_memtrack_reader_init(zod_memtrack_reader                 *reader,
+                                                     const zod_memtrack_transport_source *source,
+                                                     void *storage, size_t storage_cap);
+
+ZOD_API zod_memtrack_result zod_memtrack_next(zod_memtrack_reader   *reader,
+                                              zod_memtrack_msg_type *type, zod_memtrack_msg *msg);
+
+ZOD_API zod_memtrack_result zod_memtrack_event_at(const zod_memtrack_rbatch *batch, _4byte index,
+                                                  zod_mem_event *out);
+
+ZOD_API zod_memtrack_result zod_memtrack_events_begin(zod_memtrack_event_iter   *iter,
+                                                      const zod_memtrack_rbatch *batch);
+
+ZOD_API zod_memtrack_result zod_memtrack_events_next(zod_memtrack_event_iter *iter,
+                                                     zod_mem_event           *out);
+
+ZOD_EXTERN_C_END
+
+#endif
+#ifndef ZOD_MEMTRACK_WRITER_PRESET_H
+#define ZOD_MEMTRACK_WRITER_PRESET_H
+
+#ifndef ZOD_MEMTRACK_BATCH_EVENTS
+    #define ZOD_MEMTRACK_BATCH_EVENTS 63u
+#endif
+#ifndef ZOD_MEMTRACK_BATCH_BYTES
+    #define ZOD_MEMTRACK_BATCH_BYTES 4096u
+#endif
+#define ZOD_MEMTRACK_BATCH_SCRATCH ZOD_MEMTRACK_SCRATCH_SIZE(ZOD_MEMTRACK_BATCH_EVENTS)
+
+#ifndef ZOD_MEMTRACK_STREAM_EVENTS
+    #define ZOD_MEMTRACK_STREAM_EVENTS 8u
+#endif
+#ifndef ZOD_MEMTRACK_STREAM_BYTES
+    #define ZOD_MEMTRACK_STREAM_BYTES 512u
+#endif
+#ifndef ZOD_MEMTRACK_STREAM_LATENCY_NS
+    #define ZOD_MEMTRACK_STREAM_LATENCY_NS (10ull * 1000ull * 1000ull)
+#endif
+#define ZOD_MEMTRACK_STREAM_SCRATCH ZOD_MEMTRACK_SCRATCH_SIZE(ZOD_MEMTRACK_STREAM_EVENTS)
+
+ZOD_STATIC_INLINE zod_memtrack_writer_policy
+zod_memtrack_writer_batch(zod_memtrack_transport_sink sink) {
+    zod_memtrack_writer_policy policy;
+
+    policy.flush.max_events     = ZOD_MEMTRACK_BATCH_EVENTS;
+    policy.flush.max_bytes      = ZOD_MEMTRACK_BATCH_BYTES;
+    policy.flush.max_latency_ns = ZOD_MEMTRACK_NEVER;
+    policy.overflow             = ZOD_MEMTRACK_OVERFLOW_BLOCK;
+    policy.event_format         = ZOD_MEMTRACK_FORMAT_WIDE;
+    policy.max_block_ns         = ZOD_MEMTRACK_NEVER;
     policy.sink                 = sink;
 
     return policy;
 }
 
-ZOD_STATIC_INLINE zod_memlog_writer_policy
-zod_memlog_writer_stream(zod_memlog_transport_sink sink) {
-    zod_memlog_writer_policy policy;
+ZOD_STATIC_INLINE zod_memtrack_writer_policy
+zod_memtrack_writer_stream(zod_memtrack_transport_sink sink) {
+    zod_memtrack_writer_policy policy;
 
-    policy.flush.max_events     = ZOD_MEMLOG_STREAM_EVENTS;
-    policy.flush.max_bytes      = ZOD_MEMLOG_STREAM_BYTES;
-    policy.flush.max_latency_ns = ZOD_MEMLOG_STREAM_LATENCY_NS;
-    policy.overflow             = ZOD_MEMLOG_OVERFLOW_DROP;
-    policy.event_format         = ZOD_MEMLOG_FORMAT_WIDE;
-    policy.max_block_ns         = ZOD_MEMLOG_NEVER;
+    policy.flush.max_events     = ZOD_MEMTRACK_STREAM_EVENTS;
+    policy.flush.max_bytes      = ZOD_MEMTRACK_STREAM_BYTES;
+    policy.flush.max_latency_ns = ZOD_MEMTRACK_STREAM_LATENCY_NS;
+    policy.overflow             = ZOD_MEMTRACK_OVERFLOW_DROP;
+    policy.event_format         = ZOD_MEMTRACK_FORMAT_WIDE;
+    policy.max_block_ns         = ZOD_MEMTRACK_NEVER;
     policy.sink                 = sink;
 
     return policy;
 }
 
 #endif
-#ifndef ZOD_MEMLOG_TRANSPORT_RAM_H
-#define ZOD_MEMLOG_TRANSPORT_RAM_H
+#ifndef ZOD_MEMTRACK_TRANSPORT_RAM_H
+#define ZOD_MEMTRACK_TRANSPORT_RAM_H
 
 #ifndef ZOD_SYS_BYTES_H
 #define ZOD_SYS_BYTES_H
@@ -772,36 +833,36 @@ ZOD_STATIC_INLINE u64 zod_bytes_get_u64(zod_bytes_reader *r) {
 
 ZOD_EXTERN_C_BEGIN
 
-ZOD_API zod_memlog_transport_sink zod_memlog_sink_to_ram(zod_bytes_writer *log_writer);
+ZOD_API zod_memtrack_transport_sink zod_memtrack_sink_to_ram(zod_bytes_writer *log_writer);
 
-ZOD_API zod_memlog_transport_source zod_memlog_source_from_ram(zod_bytes_reader *log_reader);
+ZOD_API zod_memtrack_transport_source zod_memtrack_source_from_ram(zod_bytes_reader *log_reader);
 
 ZOD_EXTERN_C_END
 
 #endif
-#ifndef ZOD_MEMLOG_TRANSPORT_TEE_H
-#define ZOD_MEMLOG_TRANSPORT_TEE_H
+#ifndef ZOD_MEMTRACK_TRANSPORT_TEE_H
+#define ZOD_MEMTRACK_TRANSPORT_TEE_H
 
-#define ZOD_MEMLOG_TEE_MAX 4u
+#define ZOD_MEMTRACK_TEE_MAX 4u
 
-typedef struct zod_memlog_tee {
-    zod_memlog_transport_sink sinks[ZOD_MEMLOG_TEE_MAX];
-    unsigned int              count;
-} zod_memlog_tee;
+typedef struct zod_memtrack_tee {
+    zod_memtrack_transport_sink sinks[ZOD_MEMTRACK_TEE_MAX];
+    unsigned int                count;
+} zod_memtrack_tee;
 
 ZOD_EXTERN_C_BEGIN
 
-ZOD_API zod_memlog_transport_sink zod_memlog_sink_tee(zod_memlog_tee                  *tee,
-                                                      const zod_memlog_transport_sink *sinks,
-                                                      unsigned int                     count);
+ZOD_API zod_memtrack_transport_sink zod_memtrack_sink_tee(zod_memtrack_tee                  *tee,
+                                                          const zod_memtrack_transport_sink *sinks,
+                                                          unsigned int                       count);
 
 ZOD_EXTERN_C_END
 
 #endif
 
 #endif
-#ifndef ZOD_MEMLOG_TRANSPORT_FILE_H
-#define ZOD_MEMLOG_TRANSPORT_FILE_H
+#ifndef ZOD_MEMTRACK_TRANSPORT_FILE_H
+#define ZOD_MEMTRACK_TRANSPORT_FILE_H
 
 #ifndef ZOD_SYS_FILE_H
 #define ZOD_SYS_FILE_H
@@ -852,15 +913,15 @@ ZOD_EXTERN_C_END
 
 ZOD_EXTERN_C_BEGIN
 
-ZOD_API zod_memlog_transport_sink zod_memlog_sink_to_file(zod_file *log_file);
+ZOD_API zod_memtrack_transport_sink zod_memtrack_sink_to_file(zod_file *log_file);
 
-ZOD_API zod_memlog_transport_source zod_memlog_source_from_file(zod_file *log_file);
+ZOD_API zod_memtrack_transport_source zod_memtrack_source_from_file(zod_file *log_file);
 
 ZOD_EXTERN_C_END
 
 #endif
-#ifndef ZOD_MEMLOG_TRANSPORT_SOCKET_H
-#define ZOD_MEMLOG_TRANSPORT_SOCKET_H
+#ifndef ZOD_MEMTRACK_TRANSPORT_SOCKET_H
+#define ZOD_MEMTRACK_TRANSPORT_SOCKET_H
 
 #include <stddef.h>
 
@@ -887,6 +948,12 @@ typedef enum zod_net_result {
     ZOD_NET_AGAIN,
     ZOD_NET_CLOSED,
 } zod_net_result;
+
+typedef enum zod_net_state {
+    ZOD_NET_STATE_CLOSED,
+    ZOD_NET_STATE_CONNECTING,
+    ZOD_NET_STATE_OPEN,
+} zod_net_state;
 
 typedef enum zod_net_protocol {
     ZOD_NET_TCP,
@@ -939,6 +1006,13 @@ ZOD_API zod_net_result zod_net_address_make(zod_net_address *address, const char
 ZOD_API zod_net_result zod_net_connect(zod_net_socket *socket, const zod_net_policy *policy,
                                        const char *host, unsigned short port);
 
+ZOD_API zod_net_result zod_net_connect_begin(zod_net_socket *socket, const zod_net_policy *policy,
+                                             const zod_net_address *address);
+
+ZOD_API zod_net_result zod_net_connect_poll(zod_net_socket *socket);
+
+ZOD_API zod_net_state zod_net_state_of(const zod_net_socket *socket);
+
 ZOD_API zod_net_result zod_net_listen(zod_net_socket *server, const zod_net_policy *policy,
                                       unsigned short port);
 
@@ -970,42 +1044,42 @@ ZOD_EXTERN_C_END
 
 #endif
 
-typedef enum zod_memlog_socket_kind {
-    ZOD_MEMLOG_SOCKET_TCP,
-    ZOD_MEMLOG_SOCKET_UDP,
-} zod_memlog_socket_kind;
+typedef enum zod_memtrack_socket_kind {
+    ZOD_MEMTRACK_SOCKET_TCP,
+    ZOD_MEMTRACK_SOCKET_UDP,
+} zod_memtrack_socket_kind;
 
-typedef struct zod_memlog_socket_cfg {
-    zod_memlog_socket_kind kind;
-    zod_net_socket        *socket;
-    const zod_net_address *peer;
-    void                  *staging;
-    size_t                 staging_capacity;
-} zod_memlog_socket_cfg;
+typedef struct zod_memtrack_socket_cfg {
+    zod_memtrack_socket_kind kind;
+    zod_net_socket          *socket;
+    const zod_net_address   *peer;
+    void                    *staging;
+    size_t                   staging_capacity;
+} zod_memtrack_socket_cfg;
 
-typedef struct zod_memlog_socket {
-    zod_memlog_socket_kind kind;
-    zod_net_socket        *socket;
-    const zod_net_address *peer;
-    unsigned char         *staging;
-    size_t                 staging_capacity;
-    size_t                 max_write;
-    size_t                 staging_start;
-    size_t                 staging_end;
-} zod_memlog_socket;
+typedef struct zod_memtrack_socket {
+    zod_memtrack_socket_kind kind;
+    zod_net_socket          *socket;
+    const zod_net_address   *peer;
+    unsigned char           *staging;
+    size_t                   staging_capacity;
+    size_t                   max_write;
+    size_t                   staging_start;
+    size_t                   staging_end;
+} zod_memtrack_socket;
 
 ZOD_EXTERN_C_BEGIN
 
-ZOD_API zod_memlog_result zod_memlog_socket_init(zod_memlog_socket           *state,
-                                                 const zod_memlog_socket_cfg *cfg);
+ZOD_API zod_memtrack_result zod_memtrack_socket_init(zod_memtrack_socket           *state,
+                                                     const zod_memtrack_socket_cfg *cfg);
 
-ZOD_API zod_memlog_transport_sink zod_memlog_sink_to_socket(zod_memlog_socket *state);
+ZOD_API zod_memtrack_transport_sink zod_memtrack_sink_to_socket(zod_memtrack_socket *state);
 
-ZOD_API zod_memlog_transport_source zod_memlog_source_from_socket(zod_memlog_socket *state);
+ZOD_API zod_memtrack_transport_source zod_memtrack_source_from_socket(zod_memtrack_socket *state);
 
-ZOD_API size_t zod_memlog_socket_max_write(const zod_memlog_socket *state);
+ZOD_API size_t zod_memtrack_socket_max_write(const zod_memtrack_socket *state);
 
-ZOD_API size_t zod_memlog_socket_pending(const zod_memlog_socket *state);
+ZOD_API size_t zod_memtrack_socket_pending(const zod_memtrack_socket *state);
 
 ZOD_EXTERN_C_END
 
@@ -1018,29 +1092,10 @@ ZOD_EXTERN_C_END
 #define ZOD_MEMTRACK_RING_EVENTS 1024u
 #define ZOD_MEMTRACK_MAX_THREADS 64u
 
-#ifndef ZOD_MEMTRACK_MAX_FILES
-    #define ZOD_MEMTRACK_MAX_FILES 2048u
-#endif
-
-typedef enum zod_memtrack_result {
-    ZOD_MEMTRACK_OK = 0,
-    ZOD_MEMTRACK_ERR_STATE,
-    ZOD_MEMTRACK_ERR_MODE,
-    ZOD_MEMTRACK_ERR_SYS,
-    ZOD_MEMTRACK_ERR_ARG,
-} zod_memtrack_result;
-
-typedef struct zod_memtrack_log_cfg {
-    const zod_memlog_writer_policy *policy;
-    void                           *scratch;
-    size_t                          scratch_cap;
-} zod_memtrack_log_cfg;
-
 typedef struct zod_memtrack_cfg {
-    unsigned int         ring_events;
-    unsigned int         min_size;
-    unsigned int         sample_every;
-    zod_memtrack_log_cfg log;
+    unsigned int ring_events;
+    unsigned int min_size;
+    unsigned int sample_every;
 } zod_memtrack_cfg;
 
 typedef struct zod_memtrack_stats {
@@ -1058,9 +1113,9 @@ ZOD_EXTERN_C_BEGIN
 
 ZOD_API zod_memtrack_result zod_memtrack_start(const zod_memtrack_cfg *cfg);
 
-ZOD_API zod_memlog_result zod_memtrack_stop(void);
+ZOD_API zod_memtrack_result zod_memtrack_stop(void);
 
-ZOD_API zod_memlog_result zod_memtrack_pump(unsigned long long now_ns);
+ZOD_API zod_memtrack_result zod_memtrack_pump(unsigned long long now_ns);
 
 ZOD_API unsigned int zod_memtrack_drain(zod_memtrack_consume_fn fn, void *ctx);
 
@@ -1071,8 +1126,107 @@ ZOD_API void zod_memtrack_thread_name(const char *name);
 ZOD_EXTERN_C_END
 
 #endif
+#ifndef ZOD_MEMTRACK_BUILDER_H
+#define ZOD_MEMTRACK_BUILDER_H
+
+#include <stddef.h>
+
+#define ZOD_MEMTRACK_BUILDER_SCRATCH ZOD_MEMTRACK_PACKED_SCRATCH_SIZE(ZOD_MEMTRACK_BATCH_EVENTS)
+
+typedef enum zod_memtrack_mode {
+    ZOD_MEMTRACK_MODE_FRAME,
+    ZOD_MEMTRACK_MODE_LIVE,
+} zod_memtrack_mode;
+
+typedef enum zod_memtrack_resolve {
+    ZOD_MEMTRACK_RESOLVE_NAMES,
+    ZOD_MEMTRACK_RESOLVE_NUMERIC,
+} zod_memtrack_resolve;
+
+typedef enum zod_memtrack_output_state {
+    ZOD_MEMTRACK_OUTPUT_CLOSED,
+    ZOD_MEMTRACK_OUTPUT_CONNECTING,
+    ZOD_MEMTRACK_OUTPUT_OPEN,
+    ZOD_MEMTRACK_OUTPUT_FAILED,
+} zod_memtrack_output_state;
+
+typedef struct zod_memtrack_out_cfg {
+    zod_memtrack_mode         mode;
+    zod_memtrack_event_format format;
+    zod_memtrack_overflow     overflow;
+    unsigned long long        max_block_ns;
+} zod_memtrack_out_cfg;
+
+typedef struct zod_memtrack_file_target {
+    zod_memtrack_out_cfg out;
+    const char          *path;
+    zod_file_mode        file_mode;
+
+    zod_memtrack_target        target;
+    zod_memtrack_writer_policy policy;
+    zod_file                   file;
+    unsigned char              scratch[ZOD_MEMTRACK_BUILDER_SCRATCH];
+} zod_memtrack_file_target;
+
+typedef struct zod_memtrack_ram_target {
+    zod_memtrack_out_cfg out;
+    void                *buffer;
+    size_t               capacity;
+
+    zod_memtrack_target        target;
+    zod_memtrack_writer_policy policy;
+    zod_bytes_writer           written;
+    unsigned char              scratch[ZOD_MEMTRACK_BUILDER_SCRATCH];
+} zod_memtrack_ram_target;
+
+typedef struct zod_memtrack_net_target {
+    zod_memtrack_out_cfg out;
+    const char          *host;
+    zod_memtrack_resolve resolve;
+    unsigned short       port;
+    unsigned long long   connect_timeout_ns;
+
+    zod_memtrack_target        target;
+    zod_memtrack_writer_policy policy;
+    zod_net_socket             socket;
+    zod_memtrack_socket        transport;
+    unsigned char              staging[ZOD_MEMTRACK_BUILDER_SCRATCH];
+    unsigned char              scratch[ZOD_MEMTRACK_BUILDER_SCRATCH];
+} zod_memtrack_net_target;
+
+ZOD_EXTERN_C_BEGIN
+
+ZOD_API zod_memtrack_result zod_memtrack_builder_file(zod_memtrack_file_target *target,
+                                                      const char               *path);
+ZOD_API zod_memtrack_result zod_memtrack_builder_ram(zod_memtrack_ram_target *target, void *buffer,
+                                                     size_t capacity);
+ZOD_API zod_memtrack_result zod_memtrack_builder_net(zod_memtrack_net_target *target,
+                                                     const char *host, unsigned short port);
+
+ZOD_API zod_memtrack_result       zod_memtrack_file_open(zod_memtrack_file_target *target);
+ZOD_API zod_memtrack_result       zod_memtrack_file_close(zod_memtrack_file_target *target);
+ZOD_API zod_memtrack_output_state zod_memtrack_file_state(const zod_memtrack_file_target *target);
+
+ZOD_API zod_memtrack_result       zod_memtrack_ram_open(zod_memtrack_ram_target *target);
+ZOD_API zod_memtrack_result       zod_memtrack_ram_close(zod_memtrack_ram_target *target);
+ZOD_API zod_memtrack_output_state zod_memtrack_ram_state(const zod_memtrack_ram_target *target);
+
+ZOD_API size_t zod_memtrack_ram_size(const zod_memtrack_ram_target *target);
+
+ZOD_API zod_memtrack_result zod_memtrack_net_open(zod_memtrack_net_target *target);
+
+ZOD_API zod_memtrack_result zod_memtrack_net_poll(zod_memtrack_net_target *target);
+
+ZOD_API zod_memtrack_result       zod_memtrack_net_close(zod_memtrack_net_target *target);
+ZOD_API zod_memtrack_output_state zod_memtrack_net_state(const zod_memtrack_net_target *target);
+
+ZOD_EXTERN_C_END
+
+#endif
 #ifndef ZOD_SYS_ARG_H
 #define ZOD_SYS_ARG_H
+
+#include <stddef.h>
 
 #ifndef ZOD_ARG_MAX_COUNT
     #define ZOD_ARG_MAX_COUNT 64u
@@ -1082,7 +1236,8 @@ typedef enum zod_arg_result {
     ZOD_ARG_OK = 0,
     ZOD_ARG_ERR_ARG,
     ZOD_ARG_ERR_SYNTAX,
-    ZOD_ARG_ERR_LIMIT
+    ZOD_ARG_ERR_LIMIT,
+    ZOD_ARG_ERR_SIZE
 } zod_arg_result;
 
 typedef struct zod_arg {
@@ -1098,11 +1253,469 @@ ZOD_API zod_arg_result zod_arg_parse_from_line(zod_arg *arg, char *line);
 
 ZOD_API zod_arg_result zod_arg_parse_from_argv(zod_arg *arg, int argc, const char *const *argv);
 
+ZOD_API zod_arg_result zod_arg_rest(const zod_arg *arg, unsigned int first, char *out, size_t cap);
+
 ZOD_API unsigned int zod_arg_count(const zod_arg *arg);
 
 ZOD_API const char *zod_arg_at(const zod_arg *arg, unsigned int index);
 
 ZOD_EXTERN_C_END
+
+#endif
+#ifndef ZOD_SYS_CMD_H
+#define ZOD_SYS_CMD_H
+
+#ifndef ZOD_SYS_CMD_STORE_H
+#define ZOD_SYS_CMD_STORE_H
+
+#ifndef ZOD_SYS_COLLECTION_HASH_TABLE_H
+#define ZOD_SYS_COLLECTION_HASH_TABLE_H
+
+#include <stdint.h>
+
+#ifndef ZOD_SYS_HASH_H
+#define ZOD_SYS_HASH_H
+
+#include <stddef.h>
+
+#ifndef ZOD_SYS_HASH_FNV_H
+#define ZOD_SYS_HASH_FNV_H
+
+#include <stddef.h>
+
+#define ZOD_HASH_FNV_OFFSET 2166136261u
+#define ZOD_HASH_FNV_PRIME  16777619u
+#define ZOD_HASH_CASE_BIT   0x20u
+
+ZOD_STATIC_INLINE unsigned int zod_hash_fnv1a_bytes(const void *data, size_t len) {
+    const unsigned char *bytes = (const unsigned char *)data;
+    unsigned int         hash  = ZOD_HASH_FNV_OFFSET;
+
+    for (size_t i = 0; i < len; i++) {
+        hash ^= bytes[i];
+        hash *= ZOD_HASH_FNV_PRIME;
+    }
+
+    return hash;
+}
+
+ZOD_STATIC_INLINE unsigned int zod_hash_fnv1a_str(const char *text) {
+    unsigned int hash = ZOD_HASH_FNV_OFFSET;
+
+    for (; *text; text++) {
+        hash ^= (unsigned char)*text;
+        hash *= ZOD_HASH_FNV_PRIME;
+    }
+
+    return hash;
+}
+
+ZOD_STATIC_INLINE unsigned int zod_hash_fnv1a_str_nocase(const char *text) {
+    unsigned int hash = ZOD_HASH_FNV_OFFSET;
+
+    for (; *text; text++) {
+        unsigned char c = (unsigned char)*text;
+
+        if (c >= 'A' && c <= 'Z') {
+            c |= ZOD_HASH_CASE_BIT;
+        }
+
+        hash ^= c;
+        hash *= ZOD_HASH_FNV_PRIME;
+    }
+
+    return hash;
+}
+
+#endif
+
+#define ZOD_HASH_GOLDEN_64 0x9E3779B97F4A7C15ull
+#define ZOD_HASH_U64_SHIFT 32
+
+typedef enum zod_hash_func {
+    ZOD_HASH_FNV1A_32 = 0,
+    ZOD_HASH_FUNC_COUNT,
+} zod_hash_func;
+
+ZOD_STATIC_INLINE unsigned int zod_hash_bytes(zod_hash_func func, const void *data, size_t len) {
+    switch (func) {
+        case ZOD_HASH_FNV1A_32:
+        case ZOD_HASH_FUNC_COUNT:
+            break;
+    }
+
+    return zod_hash_fnv1a_bytes(data, len);
+}
+
+ZOD_STATIC_INLINE unsigned int zod_hash_str(zod_hash_func func, const char *text) {
+    switch (func) {
+        case ZOD_HASH_FNV1A_32:
+        case ZOD_HASH_FUNC_COUNT:
+            break;
+    }
+
+    return zod_hash_fnv1a_str(text);
+}
+
+ZOD_STATIC_INLINE unsigned int zod_hash_str_nocase(const char *text) {
+    return zod_hash_fnv1a_str_nocase(text);
+}
+
+ZOD_STATIC_INLINE unsigned int zod_hash_u64(unsigned long long value) {
+    return (unsigned int)((value * ZOD_HASH_GOLDEN_64) >> ZOD_HASH_U64_SHIFT);
+}
+
+#endif
+#ifndef ZOD_SYS_HASH_INDEX_H
+#define ZOD_SYS_HASH_INDEX_H
+
+#include <stddef.h>
+
+#define ZOD_HASH_NONE                   0xFFFFFFFFu
+#define ZOD_HASH_INDEX_MAX_CAP          (1u << 30)
+
+#define ZOD_HASH_INDEX_BYTES_MAX(_cap_) ((size_t)(_cap_) * 3 * sizeof(unsigned int))
+
+typedef enum zod_hash_result {
+    ZOD_HASH_OK = 0,
+    ZOD_HASH_ERR_ARG,
+    ZOD_HASH_ERR_SIZE,
+} zod_hash_result;
+
+typedef struct zod_hash_index {
+    unsigned int *heads;
+    unsigned int *next;
+    unsigned int  hash_mask;
+    unsigned int  cap;
+} zod_hash_index;
+
+ZOD_EXTERN_C_BEGIN
+
+ZOD_API unsigned int zod_hash_index_buckets(unsigned int cap);
+
+ZOD_API size_t zod_hash_index_bytes(unsigned int cap);
+
+ZOD_API zod_hash_result zod_hash_index_init(zod_hash_index *idx, void *mem, size_t mem_bytes,
+                                            unsigned int cap);
+
+ZOD_API zod_hash_result zod_hash_index_attach(zod_hash_index *idx, unsigned int *heads,
+                                              unsigned int buckets, unsigned int *next,
+                                              unsigned int cap);
+
+ZOD_API void zod_hash_index_clear(zod_hash_index *idx);
+
+ZOD_API void zod_hash_index_add(zod_hash_index *idx, unsigned int hash, unsigned int position);
+
+ZOD_API void zod_hash_index_remove(zod_hash_index *idx, unsigned int hash, unsigned int position);
+
+ZOD_API void zod_hash_index_move(zod_hash_index *idx, unsigned int hash, unsigned int from,
+                                 unsigned int to);
+
+ZOD_API unsigned int zod_hash_index_spread(const zod_hash_index *idx);
+
+ZOD_EXTERN_C_END
+
+ZOD_STATIC_INLINE unsigned int zod_hash_index_first(const zod_hash_index *idx, unsigned int hash) {
+    unsigned int slot = idx->heads[hash & idx->hash_mask];
+
+    return slot == 0 ? ZOD_HASH_NONE : slot - 1;
+}
+
+ZOD_STATIC_INLINE unsigned int zod_hash_index_next(const zod_hash_index *idx,
+                                                   unsigned int          position) {
+    unsigned int slot = idx->next[position];
+
+    return slot == 0 ? ZOD_HASH_NONE : slot - 1;
+}
+
+#endif
+
+#define ZOD_HASH_TABLE_FILL_1_(_v_) ((_v_) | ((_v_) >> 1))
+#define ZOD_HASH_TABLE_FILL_2_(_v_) \
+    (ZOD_HASH_TABLE_FILL_1_(_v_) | (ZOD_HASH_TABLE_FILL_1_(_v_) >> 2))
+#define ZOD_HASH_TABLE_FILL_3_(_v_) \
+    (ZOD_HASH_TABLE_FILL_2_(_v_) | (ZOD_HASH_TABLE_FILL_2_(_v_) >> 4))
+#define ZOD_HASH_TABLE_FILL_4_(_v_) \
+    (ZOD_HASH_TABLE_FILL_3_(_v_) | (ZOD_HASH_TABLE_FILL_3_(_v_) >> 8))
+#define ZOD_HASH_TABLE_FILL_5_(_v_) \
+    (ZOD_HASH_TABLE_FILL_4_(_v_) | (ZOD_HASH_TABLE_FILL_4_(_v_) >> 16))
+
+#define ZOD_HASH_TABLE_BUCKETS_(_cap_) \
+    (ZOD_HASH_TABLE_FILL_5_((unsigned int)(_cap_) - 1u) + 1u + ((unsigned int)(_cap_) == 1u))
+
+#if defined(__GNUC__) || defined(__clang__)
+    #define ZOD_HASH_TABLE_FN_ __attribute__((unused)) ZOD_STATIC_INLINE
+#else
+    #define ZOD_HASH_TABLE_FN_ ZOD_STATIC_INLINE
+#endif
+
+typedef enum zod_hash_table_result {
+    ZOD_HASH_TABLE_ADDED,
+    ZOD_HASH_TABLE_REPLACED,
+    ZOD_HASH_TABLE_FULL,
+    ZOD_HASH_TABLE_REMOVED,
+    ZOD_HASH_TABLE_MISSING,
+} zod_hash_table_result;
+
+#define zod_hash_table_count(_table_)         ((_table_)->count)
+#define zod_hash_table_capacity(_table_)      (sizeof((_table_)->keys) / sizeof((_table_)->keys[0]))
+
+#define zod_hash_table_mem_allocated(_table_) (sizeof(*(_table_)))
+
+#define zod_hash_table_mem_used(_table_)                                             \
+    (sizeof((_table_)->heads) + sizeof((_table_)->count) +                           \
+     (_table_)->count * (sizeof((_table_)->keys[0]) + sizeof((_table_)->values[0]) + \
+                         sizeof((_table_)->hashes[0]) + sizeof((_table_)->next[0])))
+
+#define zod_hash_table_clear(_table_)                          \
+    do {                                                       \
+        memset((_table_)->heads, 0, sizeof((_table_)->heads)); \
+        (_table_)->count = 0;                                  \
+    } while (0)
+
+ZOD_STATIC_INLINE int zod_hash_table_str_eq(const char *left, const char *right) {
+    return strcmp(left, right) == 0;
+}
+
+ZOD_STATIC_INLINE u32 zod_hash_table_u32_hash(u32 key) { return zod_hash_u64(key); }
+
+ZOD_STATIC_INLINE int zod_hash_table_u32_eq(u32 left, u32 right) { return left == right; }
+
+ZOD_STATIC_INLINE void zod_hash_table_view_(zod_hash_index *view, const unsigned int *heads,
+                                            const unsigned int *next, unsigned int buckets,
+                                            unsigned int cap) {
+    view->heads     = (unsigned int *)(uintptr_t)heads;
+    view->next      = (unsigned int *)(uintptr_t)next;
+    view->hash_mask = buckets - 1u;
+    view->cap       = cap;
+}
+
+#define ZOD_HASH_TABLE_DEF(_name_, _key_t_, _value_t_, _capacity_, _hash_fn_, _eq_fn_)            \
+    typedef struct {                                                                              \
+        _key_t_      keys[_capacity_];                                                            \
+        _value_t_    values[_capacity_];                                                          \
+        unsigned int hashes[_capacity_];                                                          \
+        unsigned int next[_capacity_];                                                            \
+        unsigned int heads[ZOD_HASH_TABLE_BUCKETS_(_capacity_)];                                  \
+        unsigned int count;                                                                       \
+    } zod_hash_table_##_name_;                                                                    \
+                                                                                                  \
+    ZOD_HASH_TABLE_FN_ unsigned int zod_hash_table_##_name_##_locate_(                            \
+        const zod_hash_table_##_name_ *table, _key_t_ key, unsigned int hash) {                   \
+        zod_hash_index index;                                                                     \
+                                                                                                  \
+        zod_hash_table_view_(&index, table->heads, table->next,                                   \
+                             ZOD_HASH_TABLE_BUCKETS_(_capacity_), _capacity_);                    \
+                                                                                                  \
+        for (unsigned int i = zod_hash_index_first(&index, hash); i != ZOD_HASH_NONE;             \
+             i              = zod_hash_index_next(&index, i)) {                                   \
+            if (table->hashes[i] == hash && _eq_fn_(table->keys[i], key)) {                       \
+                return i;                                                                         \
+            }                                                                                     \
+        }                                                                                         \
+                                                                                                  \
+        return ZOD_HASH_NONE;                                                                     \
+    }                                                                                             \
+                                                                                                  \
+    ZOD_HASH_TABLE_FN_ unsigned int zod_hash_table_##_name_##_find(                               \
+        const zod_hash_table_##_name_ *table, _key_t_ key) {                                      \
+        return zod_hash_table_##_name_##_locate_(table, key, _hash_fn_(key));                     \
+    }                                                                                             \
+                                                                                                  \
+    ZOD_HASH_TABLE_FN_ _value_t_ *zod_hash_table_##_name_##_get(zod_hash_table_##_name_ *table,   \
+                                                                _key_t_                  key) {   \
+        unsigned int pos = zod_hash_table_##_name_##_find(table, key);                            \
+                                                                                                  \
+        return pos == ZOD_HASH_NONE ? NULL : &table->values[pos];                                 \
+    }                                                                                             \
+                                                                                                  \
+    ZOD_HASH_TABLE_FN_ zod_hash_table_result zod_hash_table_##_name_##_put(                       \
+        zod_hash_table_##_name_ *table, _key_t_ key, _value_t_ value) {                           \
+        unsigned int   hash = _hash_fn_(key);                                                     \
+        unsigned int   pos  = zod_hash_table_##_name_##_locate_(table, key, hash);                \
+        zod_hash_index index;                                                                     \
+                                                                                                  \
+        if (pos != ZOD_HASH_NONE) {                                                               \
+            table->values[pos] = value;                                                           \
+            return ZOD_HASH_TABLE_REPLACED;                                                       \
+        }                                                                                         \
+        if (table->count >= (_capacity_)) {                                                       \
+            return ZOD_HASH_TABLE_FULL;                                                           \
+        }                                                                                         \
+                                                                                                  \
+        pos                = table->count++;                                                      \
+        table->keys[pos]   = key;                                                                 \
+        table->values[pos] = value;                                                               \
+        table->hashes[pos] = hash;                                                                \
+                                                                                                  \
+        zod_hash_table_view_(&index, table->heads, table->next,                                   \
+                             ZOD_HASH_TABLE_BUCKETS_(_capacity_), _capacity_);                    \
+        zod_hash_index_add(&index, hash, pos);                                                    \
+                                                                                                  \
+        return ZOD_HASH_TABLE_ADDED;                                                              \
+    }                                                                                             \
+                                                                                                  \
+    ZOD_HASH_TABLE_FN_ zod_hash_table_result zod_hash_table_##_name_##_remove(                    \
+        zod_hash_table_##_name_ *table, _key_t_ key) {                                            \
+        unsigned int   hole = zod_hash_table_##_name_##_find(table, key);                         \
+        unsigned int   last;                                                                      \
+        zod_hash_index index;                                                                     \
+                                                                                                  \
+        if (hole == ZOD_HASH_NONE) {                                                              \
+            return ZOD_HASH_TABLE_MISSING;                                                        \
+        }                                                                                         \
+                                                                                                  \
+        last = --table->count;                                                                    \
+        zod_hash_table_view_(&index, table->heads, table->next,                                   \
+                             ZOD_HASH_TABLE_BUCKETS_(_capacity_), _capacity_);                    \
+        zod_hash_index_remove(&index, table->hashes[hole], hole);                                 \
+                                                                                                  \
+        if (hole != last) {                                                                       \
+            zod_hash_index_move(&index, table->hashes[last], last, hole);                         \
+            table->keys[hole]   = table->keys[last];                                              \
+            table->values[hole] = table->values[last];                                            \
+            table->hashes[hole] = table->hashes[last];                                            \
+        }                                                                                         \
+                                                                                                  \
+        return ZOD_HASH_TABLE_REMOVED;                                                            \
+    }                                                                                             \
+                                                                                                  \
+    typedef char zod_hash_table_##_name_##_def_[1]
+
+#endif
+
+#ifndef ZOD_CMD_MAX_ENTRIES
+    #define ZOD_CMD_MAX_ENTRIES 64u
+#endif
+
+typedef enum zod_cmd_result {
+    ZOD_CMD_OK = 0,
+    ZOD_CMD_ERR_ARG,
+    ZOD_CMD_ERR_NAME,
+    ZOD_CMD_ERR_EXISTS,
+    ZOD_CMD_ERR_FULL,
+    ZOD_CMD_ERR_LONG,
+    ZOD_CMD_ERR_SYNTAX,
+    ZOD_CMD_ERR_LIMIT,
+    ZOD_CMD_ERR_UNKNOWN,
+} zod_cmd_result;
+
+typedef struct zod_cmd_node {
+    const char *name;
+} zod_cmd_node;
+
+typedef void (*zod_cmd_node_fn)(zod_cmd_node *node, void *ctx);
+
+ZOD_HASH_TABLE_DEF(zod_cmd_nodes, const char *, zod_cmd_node *, ZOD_CMD_MAX_ENTRIES,
+                   zod_hash_fnv1a_str, zod_hash_table_str_eq);
+
+typedef struct zod_cmd_store {
+    zod_hash_table_zod_cmd_nodes table;
+} zod_cmd_store;
+
+ZOD_EXTERN_C_BEGIN
+
+ZOD_API zod_cmd_store *zod_cmd_store_default(void);
+
+ZOD_API zod_cmd_result zod_cmd_store_insert(zod_cmd_store *store, zod_cmd_node *node,
+                                            zod_cmd_node **existing);
+
+ZOD_API zod_cmd_node *zod_cmd_store_find(const zod_cmd_store *store, const char *name);
+
+ZOD_API void zod_cmd_store_each(const zod_cmd_store *store, zod_cmd_node_fn fn, void *ctx);
+
+ZOD_API unsigned int zod_cmd_store_count(const zod_cmd_store *store);
+
+ZOD_API void zod_cmd_store_reset(zod_cmd_store *store);
+
+ZOD_EXTERN_C_END
+
+#endif
+
+#define ZOD_CMD_NAME_MAX 31
+
+#ifndef ZOD_CMD_LINE_MAX
+    #define ZOD_CMD_LINE_MAX 256u
+#endif
+
+typedef struct zod_cmd_args {
+    char    text[ZOD_CMD_LINE_MAX];
+    zod_arg tokens;
+} zod_cmd_args;
+
+ZOD_STATIC_INLINE unsigned int zod_cmd_args_count(const zod_cmd_args *args) {
+    return zod_arg_count(&args->tokens);
+}
+
+ZOD_STATIC_INLINE const char *zod_cmd_args_at(const zod_cmd_args *args, unsigned int index) {
+    return zod_arg_at(&args->tokens, index);
+}
+
+typedef struct zod_cmd zod_cmd;
+
+typedef void (*zod_cmd_fn)(const zod_cmd_args *args, void *ctx);
+
+typedef void (*zod_cmd_each_fn)(zod_cmd *cmd, void *ctx);
+
+struct zod_cmd {
+    zod_cmd_node node;
+
+    const char *description;
+    const char *help;
+    zod_cmd_fn  fn;
+    void       *ctx;
+};
+
+typedef char zod_cmd_node_must_be_at_top[offsetof(zod_cmd, node) == 0 ? 1 : -1];
+
+ZOD_EXTERN_C_BEGIN
+
+ZOD_API zod_cmd_result zod_cmd_boot_error(const char **name);
+
+ZOD_API void zod_cmd_init(zod_cmd *cmd, const char *name, const char *description, const char *help,
+                          zod_cmd_fn fn, void *ctx);
+
+ZOD_API zod_cmd *zod_cmd_find(const char *name);
+
+ZOD_API void zod_cmd_each(zod_cmd_each_fn fn, void *ctx);
+
+ZOD_API zod_cmd_result zod_cmd_args_parse(zod_cmd_args *args, const char *text);
+
+ZOD_API zod_cmd_result zod_cmd_args_parse_argv(zod_cmd_args *args, int argc,
+                                               const char *const *argv);
+
+ZOD_API zod_cmd_result zod_cmd_args_rest(const zod_cmd_args *args, unsigned int first, char *out,
+                                         size_t cap);
+
+ZOD_API zod_cmd_result zod_cmd_run(const zod_cmd_args *args);
+
+ZOD_EXTERN_C_END
+
+#if defined(__GNUC__) || defined(__clang__)
+    #define ZOD_CMD_HAS_CTOR    1
+    #define ZOD_CMD_CTOR_(_fn_) __attribute__((constructor)) static void _fn_(void)
+    #define ZOD_CMD_UNUSED_     __attribute__((unused))
+#else
+    #define ZOD_CMD_HAS_CTOR 0
+    #define ZOD_CMD_UNUSED_
+#endif
+
+#if ZOD_CMD_HAS_CTOR
+    #define ZOD_CMD_C(_ident_, _description_, _help_)                              \
+        static void    zod_cmd_fn_##_ident_(const zod_cmd_args *args, void *ctx);  \
+        static zod_cmd zod_cmd_##_ident_;                                          \
+        ZOD_CMD_CTOR_(zod_cmd_ctor_##_ident_) {                                    \
+            zod_cmd_init(&zod_cmd_##_ident_, #_ident_, _description_, _help_,      \
+                         zod_cmd_fn_##_ident_, NULL);                              \
+        }                                                                          \
+        static void zod_cmd_fn_##_ident_(ZOD_CMD_UNUSED_ const zod_cmd_args *args, \
+                                         ZOD_CMD_UNUSED_ void               *ctx)
+#else
+    #define ZOD_CMD_C(_ident_, _description_, _help_)                                 \
+        static zod_cmd zod_cmd_##_ident_;                                             \
+        static void    zod_cmd_fn_##_ident_(ZOD_CMD_UNUSED_ const zod_cmd_args *args, \
+                                            ZOD_CMD_UNUSED_ void               *ctx)
+#endif
 
 #endif
 #ifndef ZOD_SYS_COLLECTION_H
@@ -1796,6 +2409,124 @@ ZOD_STATIC_INLINE int zod_ring_buffer_is_power_of_two_(size_t cap) {
 #define zod_ring_buffer_back(_rb_)      \
     (zod_ring_buffer_empty(_rb_) ? NULL \
                                  : &(_rb_)->data[((_rb_)->tail + (_rb_)->mask) & (_rb_)->mask])
+
+#endif
+#ifndef ZOD_SYS_COLLECTION_SINGLY_LINKED_LIST_H
+#define ZOD_SYS_COLLECTION_SINGLY_LINKED_LIST_H
+
+#define ZOD_SINGLY_LINKED_LIST_DEF(_name_, _type_)                                                \
+    struct zod_singly_linked_list_node_##_name_##_s {                                             \
+        _type_                                           data;                                    \
+        struct zod_singly_linked_list_node_##_name_##_s *next;                                    \
+    };                                                                                            \
+    typedef struct zod_singly_linked_list_node_##_name_##_s zod_singly_linked_list_node_##_name_; \
+    typedef struct {                                                                              \
+        zod_singly_linked_list_node_##_name_ *head;                                               \
+        zod_singly_linked_list_node_##_name_ *tail;                                               \
+        size_t                                num;                                                \
+    } zod_singly_linked_list_##_name_
+
+typedef enum {
+    ZOD_SINGLY_LINKED_LIST_OK,
+    ZOD_SINGLY_LINKED_LIST_NOT_FOUND,
+} zod_singly_linked_list_status;
+
+ZOD_STATIC_INLINE zod_singly_linked_list_status zod_singly_linked_list_remove_(
+    void *head_slot, void *tail_slot, size_t *num, void *node, size_t next_offset) {
+    unsigned char *link_slot = (unsigned char *)head_slot;
+    void          *previous  = NULL;
+    void          *current   = NULL;
+
+    memcpy(&current, link_slot, sizeof(current));
+
+    while (current) {
+        unsigned char *current_next = (unsigned char *)current + next_offset;
+        void          *after        = NULL;
+
+        memcpy(&after, current_next, sizeof(after));
+
+        if (current == node) {
+            memcpy(link_slot, &after, sizeof(after));
+            memset(current_next, 0, sizeof(after));
+            if (!after) {
+                memcpy(tail_slot, &previous, sizeof(previous));
+            }
+            (*num)--;
+
+            return ZOD_SINGLY_LINKED_LIST_OK;
+        }
+
+        link_slot = current_next;
+        previous  = current;
+        current   = after;
+    }
+
+    return ZOD_SINGLY_LINKED_LIST_NOT_FOUND;
+}
+
+ZOD_STATIC_INLINE void *zod_singly_linked_list_at_(void *head, size_t num, size_t idx,
+                                                   size_t next_offset) {
+    void *current = head;
+
+    if (idx >= num) {
+        return NULL;
+    }
+
+    for (size_t i = 0; current && i < idx; i++) {
+        void *after = NULL;
+
+        memcpy(&after, (unsigned char *)current + next_offset, sizeof(after));
+        current = after;
+    }
+
+    return current;
+}
+
+#define zod_singly_linked_list_empty(_list_)         ((_list_)->head == NULL)
+#define zod_singly_linked_list_front(_list_)         ((_list_)->head)
+#define zod_singly_linked_list_back(_list_)          ((_list_)->tail)
+#define zod_singly_linked_list_num(_list_)           ((_list_)->num)
+#define zod_singly_linked_list_mem_used(_list_)      ((_list_)->num * sizeof(*(_list_)->head))
+#define zod_singly_linked_list_mem_allocated(_list_) zod_singly_linked_list_mem_used(_list_)
+#define zod_singly_linked_list_next(_node_)          ((_node_)->next)
+
+#define zod_singly_linked_list_at(_list_, _idx_)                               \
+    zod_singly_linked_list_at_((void *)(_list_)->head, (_list_)->num, (_idx_), \
+                               (size_t)((char *)&(_list_)->head->next - (char *)(_list_)->head))
+
+#define zod_singly_linked_list_push_front(_list_, _node_) \
+    do {                                                  \
+        (_node_)->next = (_list_)->head;                  \
+        if (!(_list_)->head) {                            \
+            (_list_)->tail = (_node_);                    \
+        }                                                 \
+        (_list_)->head = (_node_);                        \
+        (_list_)->num++;                                  \
+    } while (0)
+
+#define zod_singly_linked_list_push_back(_list_, _node_) \
+    do {                                                 \
+        (_node_)->next = NULL;                           \
+        if ((_list_)->tail) {                            \
+            (_list_)->tail->next = (_node_);             \
+        } else {                                         \
+            (_list_)->head = (_node_);                   \
+        }                                                \
+        (_list_)->tail = (_node_);                       \
+        (_list_)->num++;                                 \
+    } while (0)
+
+#define zod_singly_linked_list_remove(_list_, _node_)                                \
+    zod_singly_linked_list_remove_((void *)&(_list_)->head, (void *)&(_list_)->tail, \
+                                   &(_list_)->num, (void *)(_node_),                 \
+                                   (size_t)((char *)&(_node_)->next - (char *)(_node_)))
+
+#define zod_singly_linked_list_clear(_list_) \
+    do {                                     \
+        (_list_)->head = NULL;               \
+        (_list_)->tail = NULL;               \
+        (_list_)->num  = 0;                  \
+    } while (0)
 
 #endif
 #ifndef ZOD_SYS_COLLECTION_SPSC_RING_BUFFER_H
@@ -2729,314 +3460,6 @@ ZOD_STATIC_INLINE void *zod_static_array_new(size_t size, size_t data_size, cons
 #endif
 
 #endif
-#ifndef ZOD_SYS_COLLECTION_HASH_TABLE_H
-#define ZOD_SYS_COLLECTION_HASH_TABLE_H
-
-#include <stdint.h>
-
-#ifndef ZOD_SYS_HASH_H
-#define ZOD_SYS_HASH_H
-
-#include <stddef.h>
-
-#ifndef ZOD_SYS_HASH_FNV_H
-#define ZOD_SYS_HASH_FNV_H
-
-#include <stddef.h>
-
-#define ZOD_HASH_FNV_OFFSET 2166136261u
-#define ZOD_HASH_FNV_PRIME  16777619u
-#define ZOD_HASH_CASE_BIT   0x20u
-
-ZOD_STATIC_INLINE unsigned int zod_hash_fnv1a_bytes(const void *data, size_t len) {
-    const unsigned char *bytes = (const unsigned char *)data;
-    unsigned int         hash  = ZOD_HASH_FNV_OFFSET;
-
-    for (size_t i = 0; i < len; i++) {
-        hash ^= bytes[i];
-        hash *= ZOD_HASH_FNV_PRIME;
-    }
-
-    return hash;
-}
-
-ZOD_STATIC_INLINE unsigned int zod_hash_fnv1a_str(const char *text) {
-    unsigned int hash = ZOD_HASH_FNV_OFFSET;
-
-    for (; *text; text++) {
-        hash ^= (unsigned char)*text;
-        hash *= ZOD_HASH_FNV_PRIME;
-    }
-
-    return hash;
-}
-
-ZOD_STATIC_INLINE unsigned int zod_hash_fnv1a_str_nocase(const char *text) {
-    unsigned int hash = ZOD_HASH_FNV_OFFSET;
-
-    for (; *text; text++) {
-        unsigned char c = (unsigned char)*text;
-
-        if (c >= 'A' && c <= 'Z') {
-            c |= ZOD_HASH_CASE_BIT;
-        }
-
-        hash ^= c;
-        hash *= ZOD_HASH_FNV_PRIME;
-    }
-
-    return hash;
-}
-
-#endif
-
-#define ZOD_HASH_GOLDEN_64 0x9E3779B97F4A7C15ull
-#define ZOD_HASH_U64_SHIFT 32
-
-typedef enum zod_hash_func {
-    ZOD_HASH_FNV1A_32 = 0,
-    ZOD_HASH_FUNC_COUNT,
-} zod_hash_func;
-
-ZOD_STATIC_INLINE unsigned int zod_hash_bytes(zod_hash_func func, const void *data, size_t len) {
-    switch (func) {
-        case ZOD_HASH_FNV1A_32:
-        case ZOD_HASH_FUNC_COUNT:
-            break;
-    }
-
-    return zod_hash_fnv1a_bytes(data, len);
-}
-
-ZOD_STATIC_INLINE unsigned int zod_hash_str(zod_hash_func func, const char *text) {
-    switch (func) {
-        case ZOD_HASH_FNV1A_32:
-        case ZOD_HASH_FUNC_COUNT:
-            break;
-    }
-
-    return zod_hash_fnv1a_str(text);
-}
-
-ZOD_STATIC_INLINE unsigned int zod_hash_str_nocase(const char *text) {
-    return zod_hash_fnv1a_str_nocase(text);
-}
-
-ZOD_STATIC_INLINE unsigned int zod_hash_u64(unsigned long long value) {
-    return (unsigned int)((value * ZOD_HASH_GOLDEN_64) >> ZOD_HASH_U64_SHIFT);
-}
-
-#endif
-#ifndef ZOD_SYS_HASH_INDEX_H
-#define ZOD_SYS_HASH_INDEX_H
-
-#include <stddef.h>
-
-#define ZOD_HASH_NONE                   0xFFFFFFFFu
-#define ZOD_HASH_INDEX_MAX_CAP          (1u << 30)
-
-#define ZOD_HASH_INDEX_BYTES_MAX(_cap_) ((size_t)(_cap_) * 3 * sizeof(unsigned int))
-
-typedef enum zod_hash_result {
-    ZOD_HASH_OK = 0,
-    ZOD_HASH_ERR_ARG,
-    ZOD_HASH_ERR_SIZE,
-} zod_hash_result;
-
-typedef struct zod_hash_index {
-    unsigned int *heads;
-    unsigned int *next;
-    unsigned int  hash_mask;
-    unsigned int  cap;
-} zod_hash_index;
-
-ZOD_EXTERN_C_BEGIN
-
-ZOD_API unsigned int zod_hash_index_buckets(unsigned int cap);
-
-ZOD_API size_t zod_hash_index_bytes(unsigned int cap);
-
-ZOD_API zod_hash_result zod_hash_index_init(zod_hash_index *idx, void *mem, size_t mem_bytes,
-                                            unsigned int cap);
-
-ZOD_API zod_hash_result zod_hash_index_attach(zod_hash_index *idx, unsigned int *heads,
-                                              unsigned int buckets, unsigned int *next,
-                                              unsigned int cap);
-
-ZOD_API void zod_hash_index_clear(zod_hash_index *idx);
-
-ZOD_API void zod_hash_index_add(zod_hash_index *idx, unsigned int hash, unsigned int position);
-
-ZOD_API void zod_hash_index_remove(zod_hash_index *idx, unsigned int hash, unsigned int position);
-
-ZOD_API void zod_hash_index_move(zod_hash_index *idx, unsigned int hash, unsigned int from,
-                                 unsigned int to);
-
-ZOD_API unsigned int zod_hash_index_spread(const zod_hash_index *idx);
-
-ZOD_EXTERN_C_END
-
-ZOD_STATIC_INLINE unsigned int zod_hash_index_first(const zod_hash_index *idx, unsigned int hash) {
-    unsigned int slot = idx->heads[hash & idx->hash_mask];
-
-    return slot == 0 ? ZOD_HASH_NONE : slot - 1;
-}
-
-ZOD_STATIC_INLINE unsigned int zod_hash_index_next(const zod_hash_index *idx,
-                                                   unsigned int          position) {
-    unsigned int slot = idx->next[position];
-
-    return slot == 0 ? ZOD_HASH_NONE : slot - 1;
-}
-
-#endif
-
-#define ZOD_HASH_TABLE_FILL_1_(_v_) ((_v_) | ((_v_) >> 1))
-#define ZOD_HASH_TABLE_FILL_2_(_v_) \
-    (ZOD_HASH_TABLE_FILL_1_(_v_) | (ZOD_HASH_TABLE_FILL_1_(_v_) >> 2))
-#define ZOD_HASH_TABLE_FILL_3_(_v_) \
-    (ZOD_HASH_TABLE_FILL_2_(_v_) | (ZOD_HASH_TABLE_FILL_2_(_v_) >> 4))
-#define ZOD_HASH_TABLE_FILL_4_(_v_) \
-    (ZOD_HASH_TABLE_FILL_3_(_v_) | (ZOD_HASH_TABLE_FILL_3_(_v_) >> 8))
-#define ZOD_HASH_TABLE_FILL_5_(_v_) \
-    (ZOD_HASH_TABLE_FILL_4_(_v_) | (ZOD_HASH_TABLE_FILL_4_(_v_) >> 16))
-
-#define ZOD_HASH_TABLE_BUCKETS_(_cap_) \
-    (ZOD_HASH_TABLE_FILL_5_((unsigned int)(_cap_) - 1u) + 1u + ((unsigned int)(_cap_) == 1u))
-
-#if defined(__GNUC__) || defined(__clang__)
-    #define ZOD_HASH_TABLE_FN_ __attribute__((unused)) ZOD_STATIC_INLINE
-#else
-    #define ZOD_HASH_TABLE_FN_ ZOD_STATIC_INLINE
-#endif
-
-typedef enum zod_hash_table_result {
-    ZOD_HASH_TABLE_ADDED,
-    ZOD_HASH_TABLE_REPLACED,
-    ZOD_HASH_TABLE_FULL,
-    ZOD_HASH_TABLE_REMOVED,
-    ZOD_HASH_TABLE_MISSING,
-} zod_hash_table_result;
-
-#define zod_hash_table_count(_table_)    ((_table_)->count)
-#define zod_hash_table_capacity(_table_) (sizeof((_table_)->keys) / sizeof((_table_)->keys[0]))
-
-#define zod_hash_table_clear(_table_)                          \
-    do {                                                       \
-        memset((_table_)->heads, 0, sizeof((_table_)->heads)); \
-        (_table_)->count = 0;                                  \
-    } while (0)
-
-ZOD_STATIC_INLINE int zod_hash_table_str_eq(const char *left, const char *right) {
-    return strcmp(left, right) == 0;
-}
-
-ZOD_STATIC_INLINE u32 zod_hash_table_u32_hash(u32 key) { return zod_hash_u64(key); }
-
-ZOD_STATIC_INLINE int zod_hash_table_u32_eq(u32 left, u32 right) { return left == right; }
-
-ZOD_STATIC_INLINE void zod_hash_table_view_(zod_hash_index *view, const unsigned int *heads,
-                                            const unsigned int *next, unsigned int buckets,
-                                            unsigned int cap) {
-    view->heads     = (unsigned int *)(uintptr_t)heads;
-    view->next      = (unsigned int *)(uintptr_t)next;
-    view->hash_mask = buckets - 1u;
-    view->cap       = cap;
-}
-
-#define ZOD_HASH_TABLE_DEF(_name_, _key_t_, _value_t_, _capacity_, _hash_fn_, _eq_fn_)            \
-    typedef struct {                                                                              \
-        _key_t_      keys[_capacity_];                                                            \
-        _value_t_    values[_capacity_];                                                          \
-        unsigned int hashes[_capacity_];                                                          \
-        unsigned int next[_capacity_];                                                            \
-        unsigned int heads[ZOD_HASH_TABLE_BUCKETS_(_capacity_)];                                  \
-        unsigned int count;                                                                       \
-    } zod_hash_table_##_name_;                                                                    \
-                                                                                                  \
-    ZOD_HASH_TABLE_FN_ unsigned int zod_hash_table_##_name_##_locate_(                            \
-        const zod_hash_table_##_name_ *table, _key_t_ key, unsigned int hash) {                   \
-        zod_hash_index index;                                                                     \
-                                                                                                  \
-        zod_hash_table_view_(&index, table->heads, table->next,                                   \
-                             ZOD_HASH_TABLE_BUCKETS_(_capacity_), _capacity_);                    \
-                                                                                                  \
-        for (unsigned int i = zod_hash_index_first(&index, hash); i != ZOD_HASH_NONE;             \
-             i              = zod_hash_index_next(&index, i)) {                                   \
-            if (table->hashes[i] == hash && _eq_fn_(table->keys[i], key)) {                       \
-                return i;                                                                         \
-            }                                                                                     \
-        }                                                                                         \
-                                                                                                  \
-        return ZOD_HASH_NONE;                                                                     \
-    }                                                                                             \
-                                                                                                  \
-    ZOD_HASH_TABLE_FN_ unsigned int zod_hash_table_##_name_##_find(                               \
-        const zod_hash_table_##_name_ *table, _key_t_ key) {                                      \
-        return zod_hash_table_##_name_##_locate_(table, key, _hash_fn_(key));                     \
-    }                                                                                             \
-                                                                                                  \
-    ZOD_HASH_TABLE_FN_ _value_t_ *zod_hash_table_##_name_##_get(zod_hash_table_##_name_ *table,   \
-                                                                _key_t_                  key) {   \
-        unsigned int pos = zod_hash_table_##_name_##_find(table, key);                            \
-                                                                                                  \
-        return pos == ZOD_HASH_NONE ? NULL : &table->values[pos];                                 \
-    }                                                                                             \
-                                                                                                  \
-    ZOD_HASH_TABLE_FN_ zod_hash_table_result zod_hash_table_##_name_##_put(                       \
-        zod_hash_table_##_name_ *table, _key_t_ key, _value_t_ value) {                           \
-        unsigned int   hash = _hash_fn_(key);                                                     \
-        unsigned int   pos  = zod_hash_table_##_name_##_locate_(table, key, hash);                \
-        zod_hash_index index;                                                                     \
-                                                                                                  \
-        if (pos != ZOD_HASH_NONE) {                                                               \
-            table->values[pos] = value;                                                           \
-            return ZOD_HASH_TABLE_REPLACED;                                                       \
-        }                                                                                         \
-        if (table->count >= (_capacity_)) {                                                       \
-            return ZOD_HASH_TABLE_FULL;                                                           \
-        }                                                                                         \
-                                                                                                  \
-        pos                = table->count++;                                                      \
-        table->keys[pos]   = key;                                                                 \
-        table->values[pos] = value;                                                               \
-        table->hashes[pos] = hash;                                                                \
-                                                                                                  \
-        zod_hash_table_view_(&index, table->heads, table->next,                                   \
-                             ZOD_HASH_TABLE_BUCKETS_(_capacity_), _capacity_);                    \
-        zod_hash_index_add(&index, hash, pos);                                                    \
-                                                                                                  \
-        return ZOD_HASH_TABLE_ADDED;                                                              \
-    }                                                                                             \
-                                                                                                  \
-    ZOD_HASH_TABLE_FN_ zod_hash_table_result zod_hash_table_##_name_##_remove(                    \
-        zod_hash_table_##_name_ *table, _key_t_ key) {                                            \
-        unsigned int   hole = zod_hash_table_##_name_##_find(table, key);                         \
-        unsigned int   last;                                                                      \
-        zod_hash_index index;                                                                     \
-                                                                                                  \
-        if (hole == ZOD_HASH_NONE) {                                                              \
-            return ZOD_HASH_TABLE_MISSING;                                                        \
-        }                                                                                         \
-                                                                                                  \
-        last = --table->count;                                                                    \
-        zod_hash_table_view_(&index, table->heads, table->next,                                   \
-                             ZOD_HASH_TABLE_BUCKETS_(_capacity_), _capacity_);                    \
-        zod_hash_index_remove(&index, table->hashes[hole], hole);                                 \
-                                                                                                  \
-        if (hole != last) {                                                                       \
-            zod_hash_index_move(&index, table->hashes[last], last, hole);                         \
-            table->keys[hole]   = table->keys[last];                                              \
-            table->values[hole] = table->values[last];                                            \
-            table->hashes[hole] = table->hashes[last];                                            \
-        }                                                                                         \
-                                                                                                  \
-        return ZOD_HASH_TABLE_REMOVED;                                                            \
-    }                                                                                             \
-                                                                                                  \
-    typedef char zod_hash_table_##_name_##_def_[1]
-
-#endif
 #ifndef ZOD_SYS_CONCURRENCY_H
 #define ZOD_SYS_CONCURRENCY_H
 
@@ -3225,7 +3648,8 @@ typedef enum zod_config_file_result {
 typedef enum zod_config_file_kind {
     ZOD_CONFIG_FILE_INI,
     ZOD_CONFIG_FILE_SCF,
-    ZOD_CONFIG_FILE_ZCF
+    ZOD_CONFIG_FILE_ZCF,
+    ZOD_CONFIG_FILE_CFG
 } zod_config_file_kind;
 
 typedef struct zod_config_file {
@@ -3351,6 +3775,69 @@ ZOD_API zod_config_file_result zod_config_add_file(zod_config *cfg, zod_config_f
                                                    unsigned int                 *out_line);
 
 ZOD_API const char *zod_config_find(const zod_config *cfg, const char *key);
+
+ZOD_EXTERN_C_END
+
+#endif
+#ifndef ZOD_SYS_CONFIG_WRITER_H
+#define ZOD_SYS_CONFIG_WRITER_H
+
+#include <stddef.h>
+
+#ifndef ZOD_CONFIG_WRITER_MAX_DEPTH
+    #define ZOD_CONFIG_WRITER_MAX_DEPTH 16u
+#endif
+
+typedef zod_config_file_result (*zod_config_write_fn)(void *output, const char *text, size_t len);
+
+typedef struct zod_config_writer_level {
+    const char *kind;
+    const char *name;
+    const char *comment;
+    int         written;
+} zod_config_writer_level;
+
+typedef struct zod_config_writer {
+    zod_config_write_fn     write;
+    void                   *output;
+    size_t                  max_line;
+    zod_config_writer_level levels[ZOD_CONFIG_WRITER_MAX_DEPTH];
+    zod_config_file_kind    kind;
+    zod_config_file_result  failed;
+    int                     wrote_any;
+    unsigned int            depth;
+} zod_config_writer;
+
+typedef struct zod_config_buffer {
+    char  *data;
+    size_t cap;
+    size_t len;
+} zod_config_buffer;
+
+ZOD_EXTERN_C_BEGIN
+
+ZOD_API void zod_config_writer_init(zod_config_writer *w, zod_config_file_kind kind,
+                                    zod_config_write_fn write, void *output);
+
+ZOD_API zod_config_file_result zod_config_write_begin_group(zod_config_writer *w, const char *kind,
+                                                            const char *name, const char *comment);
+
+ZOD_API zod_config_file_result zod_config_write_entry(zod_config_writer *w, const char *verb,
+                                                      const char *key, const char *value,
+                                                      int value_in_quotes, const char *comment);
+
+ZOD_API zod_config_file_result zod_config_write_end_group(zod_config_writer *w,
+                                                          const char        *comment);
+
+ZOD_API zod_config_file_result zod_config_write_finish(zod_config_writer *w);
+
+ZOD_API void zod_config_writer_set_max_line(zod_config_writer *w, size_t max_line);
+
+ZOD_API zod_config_file_result zod_config_writer_status(const zod_config_writer *w);
+
+ZOD_API void zod_config_buffer_init(zod_config_buffer *buffer, char *data, size_t cap);
+ZOD_API zod_config_file_result zod_config_write_to_buffer(void *output, const char *text,
+                                                          size_t len);
 
 ZOD_EXTERN_C_END
 
